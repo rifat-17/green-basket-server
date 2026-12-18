@@ -1,0 +1,4 @@
+export const PRODUCTS_COLLECTION = "products";
+export const MAX_PRODUCT_NAME_LENGTH = 150;
+export const MAX_PRODUCT_DESCRIPTION_LENGTH = 2000;
+export const MAX_PRODUCT_UNIT_LENGTH = 50;

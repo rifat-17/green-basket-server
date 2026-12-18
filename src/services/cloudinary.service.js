@@ -58,3 +58,17 @@ export async function uploadProductImage(buffer) {
     uploadStream.end(buffer);
   });
 }
+
+/**
+ * Deletes an uploaded image from Cloudinary by its public_id.
+ */
+export async function deleteProductImage(publicId) {
+  if (typeof publicId !== "string" || !publicId.trim()) {
+    const error = new Error("Image public_id is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const cloudinary = getCloudinaryClient();
+  return cloudinary.uploader.destroy(publicId, { resource_type: "image" });
+}
