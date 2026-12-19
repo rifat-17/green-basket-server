@@ -1,4 +1,44 @@
-import { createProduct } from "./products.service.js";
+import {
+  createProduct,
+  getShopProductById,
+  getShopProducts,
+} from "./products.service.js";
+
+export async function listProductsHandler(req, res, next) {
+  try {
+    const products = await getShopProducts();
+
+    res.status(200).json({
+      success: true,
+      message: "Products fetched successfully",
+      data: products,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getProductHandler(req, res, next) {
+  try {
+    const product = await getShopProductById(req.params.id);
+
+    if (!product) {
+      res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Product fetched successfully",
+      data: product,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function createProductHandler(req, res, next) {
   try {

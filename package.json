@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "seed:products": "node src/scripts/seed-products.js",
     "test": "node --test tests/*.test.mjs"
   },
   "keywords": [],

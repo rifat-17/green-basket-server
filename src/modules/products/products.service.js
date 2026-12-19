@@ -55,6 +55,20 @@ async function resolveActiveCategory(categoryIdInput) {
   return category;
 }
 
+export async function getShopProducts() {
+  return getProductsCollection().find({}).sort({ createdAt: -1 }).toArray();
+}
+
+export async function getShopProductById(productIdInput) {
+  if (typeof productIdInput !== "string" || !ObjectId.isValid(productIdInput)) {
+    return null;
+  }
+
+  return getProductsCollection().findOne({
+    _id: new ObjectId(productIdInput),
+  });
+}
+
 export async function createProduct({
   managerId,
   body = {},
