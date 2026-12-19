@@ -7,6 +7,7 @@ import {
   getProductHandler,
   listMyProductsHandler,
   listProductsHandler,
+  updateProductHandler,
 } from "./products.controller.js";
 
 const router = Router();
@@ -26,6 +27,14 @@ router.post(
   authorizeRoles("STORE_MANAGER"),
   uploadSingleImage("image"),
   createProductHandler
+);
+
+router.patch(
+  "/:id",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  uploadSingleImage("image"),
+  updateProductHandler
 );
 
 export default router;

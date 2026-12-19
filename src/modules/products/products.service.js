@@ -14,6 +14,7 @@ import {
   validatePaginationPage,
   validatePrice,
   validateProductDescription,
+  validateProductId,
   validateProductName,
   validateStockQuantity,
   validateUnit,
@@ -158,4 +159,171 @@ export async function createProduct({
     dbError.statusCode = 500;
     throw dbError;
   }
+}
+
+const UPDATABLE_PRODUCT_FIELDS = [
+  "name",
+  "description",
+  "categoryId",
+  "price",
+  "discountedPrice",
+  "unit",
+  "stockQuantity",
+];
+
+function hasOwnField(body, field) {
+  return (
+    Object.prototype.hasOwnProperty.call(body, field) &&
+    body[field] !== undefined
+  );
+}
+
+export async function updateProduct({
+  managerId,
+  productId: productIdInput,
+  body = {},
+  imageBuffer,
+} = {}) {
+  const store = await resolveManagerActiveStore(managerId);
+  const productId = validateProductId(productIdInput);
+  const productsCollection = getProductsCollection();
+  const existingProduct = await productsCollection.findOne({
+    _id: productId,
+  });
+
+  if (!existingProduct) {
+    throw createHttpError(404, "Product not found");
+  }
+
+  if (String(existingProduct.storeId) !== String(store._id)) {
+    throw createHttpError(
+      403,
+      "You can only update products belonging to your store"
+    );
+  }
+
+  const safeBody =
+    body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const hasImage = Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0;
+  const providedFields = UPDATABLE_PRODUCT_FIELDS.filter((field) =>
+    hasOwnField(safeBody, field)
+  );
+
+  if (providedFields.length === 0 && !hasImage) {
+    throw createHttpError(
+      400,
+      "At least one product field or replacement image is required"
+    );
+  }
+
+  const updates = {};
+
+  if (hasOwnField(safeBody, "name")) {
+    updates.name = validateProductName(safeBody.name);
+  }
+
+  if (hasOwnField(safeBody, "description")) {
+    updates.description = validateProductDescription(safeBody.description);
+  }
+
+  if (hasOwnField(safeBody, "categoryId")) {
+    const category = await resolveActiveCategory(safeBody.categoryId);
+    updates.categoryId = category._id;
+    updates.categoryName = category.name;
+  }
+
+  const priceProvided = hasOwnField(safeBody, "price");
+  const price = priceProvided
+    ? validatePrice(safeBody.price)
+    : existingProduct.price;
+
+  if (priceProvided) {
+    updates.price = price;
+  }
+
+  if (hasOwnField(safeBody, "discountedPrice")) {
+    updates.discountedPrice = validateDiscountedPrice(
+      safeBody.discountedPrice,
+      price
+    );
+  } else if (
+    existingProduct.discountedPrice !== undefined &&
+    existingProduct.discountedPrice !== null
+  ) {
+    const existingDiscount = Number(existingProduct.discountedPrice);
+
+    if (Number.isFinite(existingDiscount) && existingDiscount >= price) {
+      throw createHttpError(
+        400,
+        "Discounted price must be less than the regular price"
+      );
+    }
+  }
+
+  if (hasOwnField(safeBody, "unit")) {
+    updates.unit = validateUnit(safeBody.unit);
+  }
+
+  if (hasOwnField(safeBody, "stockQuantity")) {
+    const stockQuantity = validateStockQuantity(safeBody.stockQuantity);
+    updates.stockQuantity = stockQuantity;
+    updates.availability = stockQuantity > 0;
+  }
+
+  updates.updatedAt = new Date();
+
+  let uploadedImage = null;
+
+  if (hasImage) {
+    uploadedImage = await uploadProductImage(imageBuffer);
+    updates.imageUrl = uploadedImage.secure_url;
+    updates.imagePublicId = uploadedImage.public_id;
+  }
+
+  let updatedProduct;
+
+  try {
+    updatedProduct = await productsCollection.findOneAndUpdate(
+      { _id: productId, storeId: store._id },
+      { $set: updates },
+      { returnDocument: "after" }
+    );
+
+    if (!updatedProduct) {
+      throw createHttpError(404, "Product not found");
+    }
+  } catch (error) {
+    if (uploadedImage) {
+      try {
+        await deleteProductImage(uploadedImage.public_id);
+      } catch (cleanupError) {
+        console.error(
+          "Failed to clean up uploaded product image",
+          cleanupError
+        );
+      }
+    }
+
+    if (error?.statusCode) {
+      throw error;
+    }
+
+    const dbError = new Error("Failed to update product", { cause: error });
+    dbError.statusCode = 500;
+    throw dbError;
+  }
+
+  if (
+    uploadedImage &&
+    existingProduct.imagePublicId &&
+    existingProduct.imagePublicId !== uploadedImage.public_id
+  ) {
+    try {
+      await deleteProductImage(existingProduct.imagePublicId);
+    } catch (cleanupError) {
+      console.error("Failed to delete replaced product image", cleanupError);
+    }
+  }
+
+  return updatedProduct;
 }

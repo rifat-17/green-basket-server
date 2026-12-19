@@ -3,6 +3,7 @@ import {
   getMyProducts,
   getShopProductById,
   getShopProducts,
+  updateProduct,
 } from "./products.service.js";
 
 export async function listProductsHandler(req, res, next) {
@@ -70,6 +71,25 @@ export async function createProductHandler(req, res, next) {
     res.status(201).json({
       success: true,
       message: "Product created successfully",
+      data: product,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateProductHandler(req, res, next) {
+  try {
+    const product = await updateProduct({
+      managerId: req.user.id,
+      productId: req.params.id,
+      body: req.body ?? {},
+      imageBuffer: req.file?.buffer,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Product updated successfully",
       data: product,
     });
   } catch (error) {

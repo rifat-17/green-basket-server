@@ -72,6 +72,14 @@ export function validateProductDescription(value) {
   return description;
 }
 
+export function validateProductId(value) {
+  if (typeof value !== "string" || !ObjectId.isValid(value.trim())) {
+    throw createValidationError("A valid product ID is required");
+  }
+
+  return new ObjectId(value.trim());
+}
+
 export function validateCategoryId(value) {
   if (typeof value !== "string" || !ObjectId.isValid(value.trim())) {
     throw createValidationError("A valid categoryId is required");
