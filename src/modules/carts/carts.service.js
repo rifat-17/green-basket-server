@@ -15,7 +15,101 @@ function createHttpError(statusCode, message) {
   return error;
 }
 
-function resolveUserId(userIdInput) {
+function toPositiveNumber(value) {
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+function roundCurrency(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function getEffectivePrice(product) {
+  const price = toPositiveNumber(product?.price);
+  const discountedPrice = toPositiveNumber(product?.discountedPrice);
+
+  if (discountedPrice !== null && (price === null || discountedPrice < price)) {
+    return discountedPrice;
+  }
+
+  return price ?? 0;
+}
+
+function getUnavailableReason(product, quantity) {
+  if (!product) {
+    return "Product no longer exists";
+  }
+
+  if (product.availability !== true) {
+    return "Product is no longer available";
+  }
+
+  const stockQuantity = toPositiveNumber(product.stockQuantity);
+
+  if (stockQuantity === null) {
+    return "Product is out of stock";
+  }
+
+  if (quantity > stockQuantity) {
+    return "Insufficient stock for the requested quantity";
+  }
+
+  return null;
+}
+
+function mapCartItem(cartItem, product) {
+  const productId = String(cartItem.productId);
+  const quantity = Number(cartItem.quantity);
+  const safeQuantity = Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
+
+  if (!product) {
+    return {
+      productId,
+      name: null,
+      imageUrl: null,
+      storeName: null,
+      price: null,
+      discountedPrice: null,
+      unit: null,
+      quantity: safeQuantity,
+      stockQuantity: 0,
+      availability: false,
+      subtotal: 0,
+      isAvailable: false,
+      unavailableReason: "Product no longer exists",
+    };
+  }
+
+  const price = toPositiveNumber(product.price);
+  const discountedPrice = toPositiveNumber(product.discountedPrice);
+  const stockQuantityValue = Number(product.stockQuantity);
+  const stockQuantity = Number.isFinite(stockQuantityValue)
+    ? Math.max(0, stockQuantityValue)
+    : 0;
+  const effectivePrice = getEffectivePrice(product);
+  const unavailableReason = getUnavailableReason(product, safeQuantity);
+
+  return {
+    productId,
+    name: typeof product.name === "string" ? product.name : null,
+    imageUrl: typeof product.imageUrl === "string" ? product.imageUrl : null,
+    storeName: typeof product.storeName === "string" ? product.storeName : null,
+    price,
+    discountedPrice:
+      discountedPrice !== null && (price === null || discountedPrice < price)
+        ? discountedPrice
+        : null,
+    unit: typeof product.unit === "string" ? product.unit : null,
+    quantity: safeQuantity,
+    stockQuantity,
+    availability: product.availability === true,
+    subtotal: roundCurrency(effectivePrice * safeQuantity),
+    isAvailable: unavailableReason === null,
+    unavailableReason,
+  };
+}
+
+export function resolveUserId(userIdInput) {
   const value =
     typeof userIdInput === "string"
       ? userIdInput.trim()
@@ -142,4 +236,54 @@ export async function addItemToCart({ userId: userIdInput, body = {} } = {}) {
     409,
     "Cart was updated concurrently. Please try again."
   );
+}
+
+function createEmptyCart() {
+  return {
+    items: [],
+    totalQuantity: 0,
+    totalPrice: 0,
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+export async function getMyCart({ userId: userIdInput } = {}) {
+  const userId = resolveUserId(userIdInput);
+  const cart = await getCartsCollection().findOne({ userId });
+
+  if (!cart) {
+    return createEmptyCart();
+  }
+
+  const cartItems = Array.isArray(cart.items) ? cart.items : [];
+  const productIds = cartItems
+    .map((item) => item?.productId)
+    .filter((productId) => productId instanceof ObjectId);
+
+  const products = productIds.length
+    ? await getProductsCollection()
+        .find({ _id: { $in: productIds } })
+        .toArray()
+    : [];
+  const productsById = new Map(
+    products.map((product) => [String(product._id), product])
+  );
+
+  const items = cartItems.map((item) =>
+    mapCartItem(item, productsById.get(String(item?.productId)))
+  );
+
+  const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
+  const totalPrice = roundCurrency(
+    items.reduce((sum, item) => sum + item.subtotal, 0)
+  );
+
+  return {
+    items,
+    totalQuantity,
+    totalPrice,
+    createdAt: cart.createdAt ?? null,
+    updatedAt: cart.updatedAt ?? null,
+  };
 }
