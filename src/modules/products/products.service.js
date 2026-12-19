@@ -327,3 +327,53 @@ export async function updateProduct({
 
   return updatedProduct;
 }
+
+export async function deleteProduct({ managerId, productId: productIdInput } = {}) {
+  const store = await resolveManagerActiveStore(managerId);
+  const productId = validateProductId(productIdInput);
+  const productsCollection = getProductsCollection();
+  const existingProduct = await productsCollection.findOne({
+    _id: productId,
+  });
+
+  if (!existingProduct) {
+    throw createHttpError(404, "Product not found");
+  }
+
+  if (String(existingProduct.storeId) !== String(store._id)) {
+    throw createHttpError(
+      403,
+      "You can only delete products belonging to your store"
+    );
+  }
+
+  let result;
+
+  try {
+    result = await productsCollection.deleteOne({
+      _id: productId,
+      storeId: store._id,
+    });
+  } catch (error) {
+    const dbError = new Error("Failed to delete product", { cause: error });
+    dbError.statusCode = 500;
+    throw dbError;
+  }
+
+  if (!result || result.deletedCount === 0) {
+    throw createHttpError(404, "Product not found");
+  }
+
+  if (existingProduct.imagePublicId) {
+    try {
+      await deleteProductImage(existingProduct.imagePublicId);
+    } catch (cleanupError) {
+      console.error(
+        "Failed to delete product image from Cloudinary",
+        cleanupError
+      );
+    }
+  }
+
+  return existingProduct;
+}

@@ -4,6 +4,7 @@ import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.j
 import { uploadSingleImage } from "../../middlewares/upload.middleware.js";
 import {
   createProductHandler,
+  deleteProductHandler,
   getProductHandler,
   listMyProductsHandler,
   listProductsHandler,
@@ -35,6 +36,13 @@ router.patch(
   authorizeRoles("STORE_MANAGER"),
   uploadSingleImage("image"),
   updateProductHandler
+);
+
+router.delete(
+  "/:id",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  deleteProductHandler
 );
 
 export default router;

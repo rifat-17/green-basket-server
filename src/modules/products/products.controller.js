@@ -1,5 +1,6 @@
 import {
   createProduct,
+  deleteProduct,
   getMyProducts,
   getShopProductById,
   getShopProducts,
@@ -90,6 +91,23 @@ export async function updateProductHandler(req, res, next) {
     res.status(200).json({
       success: true,
       message: "Product updated successfully",
+      data: product,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function deleteProductHandler(req, res, next) {
+  try {
+    const product = await deleteProduct({
+      managerId: req.user.id,
+      productId: req.params.id,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Product deleted successfully",
       data: product,
     });
   } catch (error) {
