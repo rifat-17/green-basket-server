@@ -10,6 +10,8 @@ import { getProductsCollection } from "./products.model.js";
 import {
   validateCategoryId,
   validateDiscountedPrice,
+  validatePaginationLimit,
+  validatePaginationPage,
   validatePrice,
   validateProductDescription,
   validateProductName,
@@ -67,6 +69,39 @@ export async function getShopProductById(productIdInput) {
   return getProductsCollection().findOne({
     _id: new ObjectId(productIdInput),
   });
+}
+
+export async function getMyProducts({ managerId, page, limit } = {}) {
+  const currentPage = validatePaginationPage(page);
+  const pageLimit = validatePaginationLimit(limit);
+  const store = await resolveManagerActiveStore(managerId);
+  const filter = { storeId: store._id };
+  const productsCollection = getProductsCollection();
+  const skip = (currentPage - 1) * pageLimit;
+
+  const [products, total] = await Promise.all([
+    productsCollection
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(pageLimit)
+      .toArray(),
+    productsCollection.countDocuments(filter),
+  ]);
+
+  const totalPages = Math.ceil(total / pageLimit);
+
+  return {
+    products,
+    pagination: {
+      page: currentPage,
+      limit: pageLimit,
+      total,
+      totalPages,
+      hasNextPage: currentPage < totalPages,
+      hasPreviousPage: currentPage > 1,
+    },
+  };
 }
 
 export async function createProduct({

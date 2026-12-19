@@ -1,5 +1,6 @@
 import {
   createProduct,
+  getMyProducts,
   getShopProductById,
   getShopProducts,
 } from "./products.service.js";
@@ -34,6 +35,24 @@ export async function getProductHandler(req, res, next) {
       success: true,
       message: "Product fetched successfully",
       data: product,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listMyProductsHandler(req, res, next) {
+  try {
+    const { products, pagination } = await getMyProducts({
+      managerId: req.user.id,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Store products fetched successfully",
+      data: { products, pagination },
     });
   } catch (error) {
     next(error);

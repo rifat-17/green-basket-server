@@ -1,6 +1,9 @@
 import { ObjectId } from "mongodb";
 
 import {
+  DEFAULT_PRODUCTS_LIMIT,
+  DEFAULT_PRODUCTS_PAGE,
+  MAX_PRODUCTS_LIMIT,
   MAX_PRODUCT_DESCRIPTION_LENGTH,
   MAX_PRODUCT_NAME_LENGTH,
   MAX_PRODUCT_UNIT_LENGTH,
@@ -127,6 +130,38 @@ export function validateUnit(value) {
   }
 
   return unit;
+}
+
+function parsePositiveQueryInteger(value, fieldName) {
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) {
+    throw createValidationError(`${fieldName} must be a positive integer`);
+  }
+
+  const parsed = Number(value.trim());
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw createValidationError(`${fieldName} must be a positive integer`);
+  }
+
+  return parsed;
+}
+
+export function validatePaginationPage(value) {
+  if (isBlank(value)) {
+    return DEFAULT_PRODUCTS_PAGE;
+  }
+
+  return parsePositiveQueryInteger(value, "Page");
+}
+
+export function validatePaginationLimit(value) {
+  if (isBlank(value)) {
+    return DEFAULT_PRODUCTS_LIMIT;
+  }
+
+  const limit = parsePositiveQueryInteger(value, "Limit");
+
+  return Math.min(limit, MAX_PRODUCTS_LIMIT);
 }
 
 export function validateStockQuantity(value) {
