@@ -2,6 +2,7 @@ import "dotenv/config";
 import { connectToMongoDB } from "./config/db.js";
 import { ensureCartIndexes } from "./modules/carts/carts.model.js";
 import { ensureCategoryIndexes } from "./modules/categories/categories.model.js";
+import { ensureOrderIndexes } from "./modules/orders/orders.model.js";
 import { ensureStoreIndexes } from "./modules/stores/stores.model.js";
 import app from "./app.js";
 
@@ -12,6 +13,7 @@ await connectToMongoDB();
 await ensureStoreIndexes();
 await ensureCategoryIndexes();
 await ensureCartIndexes();
+await ensureOrderIndexes();
 
 
 app.listen(PORT, () => {
