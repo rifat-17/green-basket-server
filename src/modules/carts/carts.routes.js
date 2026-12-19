@@ -4,6 +4,7 @@ import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.j
 import {
   addCartItemHandler,
   getCartHandler,
+  removeCartItemHandler,
   updateCartItemHandler,
 } from "./carts.controller.js";
 
@@ -28,6 +29,13 @@ router.patch(
   verifyToken,
   authorizeRoles("CUSTOMER"),
   updateCartItemHandler
+);
+
+router.delete(
+  "/items/:productId",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  removeCartItemHandler
 );
 
 export default router;

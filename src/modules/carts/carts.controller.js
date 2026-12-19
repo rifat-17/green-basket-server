@@ -1,6 +1,7 @@
 import {
   addItemToCart,
   getMyCart,
+  removeCartItem,
   updateCartItemQuantity,
 } from "./carts.service.js";
 
@@ -46,6 +47,23 @@ export async function updateCartItemHandler(req, res, next) {
     res.status(200).json({
       success: true,
       message: "Cart item updated successfully",
+      data: cart,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function removeCartItemHandler(req, res, next) {
+  try {
+    const cart = await removeCartItem({
+      userId: req.user.id,
+      productId: req.params.productId,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Cart item removed successfully",
       data: cart,
     });
   } catch (error) {

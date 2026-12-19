@@ -359,3 +359,39 @@ export async function updateCartItemQuantity({
 
   return getMyCart({ userId });
 }
+
+export async function removeCartItem({
+  userId: userIdInput,
+  productId: productIdInput,
+} = {}) {
+  const userId = resolveUserId(userIdInput);
+  const productId = validateCartProductId(productIdInput);
+  const cartsCollection = getCartsCollection();
+
+  // Atomically remove only the matching product from the authenticated
+  // customer's cart. The filter requires the item to be present so a missing
+  // cart and a missing cart item can be reported separately.
+  const updatedCart = await cartsCollection.findOneAndUpdate(
+    { userId, "items.productId": productId },
+    {
+      $pull: { items: { productId } },
+      $set: { updatedAt: new Date() },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!updatedCart) {
+    const existingCart = await cartsCollection.findOne(
+      { userId },
+      { projection: { _id: 1 } }
+    );
+
+    if (!existingCart) {
+      throw createHttpError(404, "Cart not found");
+    }
+
+    throw createHttpError(404, "Product not found in cart");
+  }
+
+  return getMyCart({ userId });
+}
