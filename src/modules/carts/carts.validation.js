@@ -35,3 +35,11 @@ export function validateCartQuantity(value) {
 
   return quantity;
 }
+
+export function validateRequiredCartQuantity(value) {
+  if (value === undefined || value === null) {
+    throw createValidationError("Quantity must be a positive integer");
+  }
+
+  return validateCartQuantity(value);
+}

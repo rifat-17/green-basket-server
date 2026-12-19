@@ -1,7 +1,11 @@
 import { Router } from "express";
 
 import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.js";
-import { addCartItemHandler, getCartHandler } from "./carts.controller.js";
+import {
+  addCartItemHandler,
+  getCartHandler,
+  updateCartItemHandler,
+} from "./carts.controller.js";
 
 const router = Router();
 
@@ -17,6 +21,13 @@ router.post(
   verifyToken,
   authorizeRoles("CUSTOMER"),
   addCartItemHandler
+);
+
+router.patch(
+  "/items/:productId",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  updateCartItemHandler
 );
 
 export default router;

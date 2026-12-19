@@ -1,4 +1,8 @@
-import { addItemToCart, getMyCart } from "./carts.service.js";
+import {
+  addItemToCart,
+  getMyCart,
+  updateCartItemQuantity,
+} from "./carts.service.js";
 
 export async function getCartHandler(req, res, next) {
   try {
@@ -24,6 +28,24 @@ export async function addCartItemHandler(req, res, next) {
     res.status(200).json({
       success: true,
       message: "Item added to cart successfully",
+      data: cart,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateCartItemHandler(req, res, next) {
+  try {
+    const cart = await updateCartItemQuantity({
+      userId: req.user.id,
+      productId: req.params.productId,
+      body: req.body ?? {},
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Cart item updated successfully",
       data: cart,
     });
   } catch (error) {

@@ -5,6 +5,7 @@ import { getCartsCollection } from "./carts.model.js";
 import {
   validateCartProductId,
   validateCartQuantity,
+  validateRequiredCartQuantity,
 } from "./carts.validation.js";
 
 const MAX_CART_UPDATE_ATTEMPTS = 5;
@@ -286,4 +287,75 @@ export async function getMyCart({ userId: userIdInput } = {}) {
     createdAt: cart.createdAt ?? null,
     updatedAt: cart.updatedAt ?? null,
   };
+}
+
+export async function updateCartItemQuantity({
+  userId: userIdInput,
+  productId: productIdInput,
+  body = {},
+} = {}) {
+  const userId = resolveUserId(userIdInput);
+  const productId = validateCartProductId(productIdInput);
+  const safeBody =
+    body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const quantity = validateRequiredCartQuantity(safeBody.quantity);
+
+  const cartsCollection = getCartsCollection();
+  const cart = await cartsCollection.findOne({ userId });
+
+  if (!cart) {
+    throw createHttpError(404, "Cart not found");
+  }
+
+  const cartItems = Array.isArray(cart.items) ? cart.items : [];
+  const hasCartItem = cartItems.some(
+    (item) => String(item?.productId) === String(productId)
+  );
+
+  if (!hasCartItem) {
+    throw createHttpError(404, "Product not found in cart");
+  }
+
+  const product = await getProductsCollection().findOne({ _id: productId });
+
+  if (!product) {
+    throw createHttpError(404, "Product no longer exists");
+  }
+
+  if (product.availability !== true) {
+    throw createHttpError(400, "Product is currently unavailable");
+  }
+
+  const stockQuantity = Number(product.stockQuantity);
+
+  if (!Number.isFinite(stockQuantity) || stockQuantity <= 0) {
+    throw createHttpError(400, "Product is out of stock");
+  }
+
+  if (quantity > stockQuantity) {
+    throw createHttpError(
+      400,
+      "Insufficient stock for the requested quantity"
+    );
+  }
+
+  // Atomically set the absolute quantity only on the matching item so
+  // concurrent updates cannot corrupt other items or the cart document.
+  const updatedCart = await cartsCollection.findOneAndUpdate(
+    { userId, "items.productId": productId },
+    {
+      $set: { "items.$.quantity": quantity, updatedAt: new Date() },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!updatedCart) {
+    const currentCart = await cartsCollection.findOne({ userId });
+    if (!currentCart) {
+      throw createHttpError(404, "Cart not found");
+    }
+    throw createHttpError(404, "Product not found in cart");
+  }
+
+  return getMyCart({ userId });
 }
