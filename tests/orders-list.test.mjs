@@ -274,6 +274,7 @@ test("sorts orders newest first by createdAt", async () => {
 
 test("returns the expected response fields", async () => {
   const createdAt = new Date("2026-12-20T10:00:00.000Z");
+  const paidAt = new Date("2026-12-20T10:01:00.000Z");
   const productId = new ObjectId();
   createdProductIds.push(productId);
   await db.collection("products").insertOne({
@@ -293,7 +294,7 @@ test("returns the expected response fields", async () => {
       totalAmount: 7.5,
       orderStatus: "CONFIRMED",
       paymentStatus: "PAID",
-      paidAt: new Date("2026-12-20T10:01:00.000Z"),
+      paidAt,
       stripeSessionId: "cs_test_secret",
       stripePaymentIntentId: "pi_test_secret",
       deliveryInfo: {
@@ -326,24 +327,36 @@ test("returns the expected response fields", async () => {
   assert.deepEqual(Object.keys(order).sort(), [
     "_id",
     "createdAt",
+    "deliveryInfo",
     "items",
     "orderStatus",
+    "paidAt",
     "paymentStatus",
     "totalAmount",
   ]);
   assert.equal(order._id, String(insertResult.insertedId));
   assert.equal(order.createdAt, createdAt.toISOString());
+  assert.equal(order.paidAt, paidAt.toISOString());
+  assert.deepEqual(order.deliveryInfo, {
+    customerName: "Customer A",
+    contactNumber: "555-0101",
+    address: "123 Pine St",
+  });
   assert.equal(order.totalAmount, 7.5);
   assert.equal(order.paymentStatus, "PAID");
   assert.equal(order.orderStatus, "CONFIRMED");
   assert.equal(order.items.length, 1);
   assert.deepEqual(Object.keys(order.items[0]).sort(), [
     "name",
+    "price",
     "quantity",
     "storeName",
+    "subtotal",
   ]);
   assert.equal(order.items[0].name, "Bananas");
+  assert.equal(order.items[0].price, 2.5);
   assert.equal(order.items[0].quantity, 3);
+  assert.equal(order.items[0].subtotal, 7.5);
   assert.equal(order.items[0].storeName, "Fresh Farm Store");
   assert.equal(JSON.stringify(order).includes("cs_test_secret"), false);
   assert.equal(JSON.stringify(order).includes("pi_test_secret"), false);
@@ -390,9 +403,9 @@ test("enriches older order items without storeName from products and keeps snaps
   );
   assert.ok(order);
   assert.deepEqual(order.items, [
-    { name: "Carrots", quantity: 2, storeName: "Green Valley Market" },
-    { name: "Legacy Item", quantity: 1, storeName: null },
-    { name: "Snapshotted Item", quantity: 1, storeName: "Original Store Snapshot" },
+    { name: "Carrots", price: 1.5, quantity: 2, subtotal: 3, storeName: "Green Valley Market" },
+    { name: "Legacy Item", price: 1, quantity: 1, subtotal: 1, storeName: null },
+    { name: "Snapshotted Item", price: 1, quantity: 1, subtotal: 1, storeName: "Original Store Snapshot" },
   ]);
 });
 
@@ -441,6 +454,6 @@ test("new orders snapshot storeName on items from product data", async () => {
   );
   assert.ok(listedOrder);
   assert.deepEqual(listedOrder.items, [
-    { name: "Milk", quantity: 2, storeName: "Dairy Delight" },
+    { name: "Milk", price: 4, quantity: 2, subtotal: 8, storeName: "Dairy Delight" },
   ]);
 });

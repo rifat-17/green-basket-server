@@ -358,9 +358,11 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
         projection: {
           _id: 1,
           createdAt: 1,
+          paidAt: 1,
           totalAmount: 1,
           paymentStatus: 1,
           orderStatus: 1,
+          deliveryInfo: 1,
           items: 1,
         },
       }
@@ -376,12 +378,23 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
   return orders.map((order) => ({
     _id: order._id,
     createdAt: order.createdAt,
+    paidAt: order.paidAt ?? null,
     totalAmount: order.totalAmount,
     paymentStatus: order.paymentStatus,
     orderStatus: order.orderStatus,
+    deliveryInfo:
+      order.deliveryInfo && typeof order.deliveryInfo === "object"
+        ? {
+            customerName: order.deliveryInfo.customerName ?? null,
+            contactNumber: order.deliveryInfo.contactNumber ?? null,
+            address: order.deliveryInfo.address ?? null,
+          }
+        : null,
     items: (Array.isArray(order.items) ? order.items : []).map((item) => ({
       name: item?.name ?? null,
+      price: typeof item?.price === "number" ? item.price : null,
       quantity: item?.quantity ?? null,
+      subtotal: typeof item?.subtotal === "number" ? item.subtotal : null,
       storeName: hasStoreName(item)
         ? item.storeName
         : storeNameByProductId.get(String(item?.productId)) ?? null,
