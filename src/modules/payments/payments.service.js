@@ -5,12 +5,9 @@ import { getCartsCollection } from "../carts/carts.model.js";
 import { resolveUserId } from "../carts/carts.service.js";
 import { ORDER_STATUS, PAYMENT_STATUS } from "../orders/orders.constant.js";
 import { getOrdersCollection } from "../orders/orders.model.js";
-import { TRANSACTION_STATUS } from "../transactions/transactions.constant.js";
-import { upsertTransactionBySession, recordSuccessfulTransactionOnce } from "../transactions/transactions.service.js";
 import {
   PAYMENT_CURRENCY,
   PAYMENT_SESSION_STATUS,
-  STRIPE_WEBHOOK_EVENTS,
 } from "./payments.constant.js";
 import { getPaymentsCollection } from "./payments.model.js";
 
@@ -38,6 +35,14 @@ function resolveOrderId(orderIdInput) {
   }
 
   return new ObjectId(orderIdInput.trim());
+}
+
+function resolveSessionId(sessionIdInput) {
+  if (typeof sessionIdInput !== "string" || !sessionIdInput.trim()) {
+    throw createHttpError(400, "Valid sessionId is required");
+  }
+
+  return sessionIdInput.trim();
 }
 
 function isStripeResourceMissingError(error) {
@@ -481,57 +486,6 @@ export async function createCheckoutSession({
   };
 }
 
-function getWebhookSecret() {
-  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-
-  if (!secret) {
-    throw createHttpError(
-      500,
-      "Stripe webhook is not configured: set STRIPE_WEBHOOK_SECRET"
-    );
-  }
-
-  return secret;
-}
-
-function constructStripeWebhookEvent({ rawBody, signature }) {
-  if (!signature || typeof signature !== "string") {
-    throw createHttpError(400, "Missing Stripe signature header");
-  }
-
-  if (!Buffer.isBuffer(rawBody) && typeof rawBody !== "string") {
-    throw createHttpError(400, "Raw request body is required for webhook verification");
-  }
-
-  const stripe = getStripeClient();
-  const webhookSecret = getWebhookSecret();
-
-  try {
-    return stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
-  } catch {
-    throw createHttpError(400, "Invalid Stripe webhook signature");
-  }
-}
-
-function extractSessionIdentifiers(session) {
-  const rawOrderId =
-    session?.metadata?.orderId || session?.client_reference_id || null;
-  const rawUserId = session?.metadata?.userId || null;
-
-  if (typeof rawOrderId !== "string" || !ObjectId.isValid(rawOrderId)) {
-    throw createHttpError(400, "Invalid or missing orderId in Stripe metadata");
-  }
-
-  if (typeof rawUserId !== "string" || !ObjectId.isValid(rawUserId)) {
-    throw createHttpError(400, "Invalid or missing userId in Stripe metadata");
-  }
-
-  return {
-    orderId: new ObjectId(rawOrderId),
-    userId: new ObjectId(rawUserId),
-  };
-}
-
 function extractPaymentIntentId(session) {
   if (typeof session?.payment_intent === "string") {
     return session.payment_intent;
@@ -544,75 +498,106 @@ function extractPaymentIntentId(session) {
   return null;
 }
 
-async function handleSuccessfulCheckoutSession({ event, session }) {
-  // Never mark payment successful solely on session completion; verify payment_status.
-  if (session?.payment_status !== "paid") {
-    return {
-      received: true,
-      handled: true,
-      eventType: event.type,
-      status: "awaiting_payment",
-    };
+function buildPurchasedCartItemFilters(orderItems) {
+  if (!Array.isArray(orderItems)) {
+    return [];
   }
 
-  const { orderId, userId } = extractSessionIdentifiers(session);
-  const ordersCollection = getOrdersCollection();
-  const order = await ordersCollection.findOne({ _id: orderId });
+  const filters = [];
+  const seen = new Set();
 
-  if (!order) {
-    throw createHttpError(404, "Order not found");
+  for (const item of orderItems) {
+    if (!item || item.productId === undefined || item.productId === null) {
+      continue;
+    }
+
+    const quantity = Number(item.quantity);
+
+    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+      continue;
+    }
+
+    const key = `${String(item.productId)}:${quantity}`;
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    filters.push({ productId: item.productId, quantity });
   }
 
-  if (String(order.userId) !== String(userId)) {
-    throw createHttpError(400, "Order ownership mismatch in Stripe metadata");
+  return filters;
+}
+
+async function clearPurchasedCartItems({ userId, orderItems, now }) {
+  const purchasedFilters = buildPurchasedCartItemFilters(orderItems);
+
+  if (purchasedFilters.length === 0) {
+    return;
   }
 
-  const totalAmount = Number(order.totalAmount);
-  const expectedAmountCents = Math.round((totalAmount + Number.EPSILON) * 100);
-  const sessionCurrency =
-    typeof session?.currency === "string"
-      ? session.currency.toLowerCase()
-      : null;
-
-  if (sessionCurrency !== PAYMENT_CURRENCY) {
-    throw createHttpError(400, "Stripe session currency mismatch");
-  }
-
-  if (session?.amount_total !== expectedAmountCents) {
-    throw createHttpError(400, "Stripe session amount mismatch");
-  }
-
-  const now = new Date();
-  const paidAt = order.paidAt instanceof Date ? order.paidAt : now;
-  const stripePaymentIntentId = extractPaymentIntentId(session);
-
-  // Atomically transition UNPAID -> PAID so duplicate webhooks do not re-clear the cart.
-  const transitionedOrder = await ordersCollection.findOneAndUpdate(
-    { _id: order._id, paymentStatus: { $ne: "PAID" } },
+  await getCartsCollection().updateOne(
+    { userId },
     {
-      $set: {
-        paymentStatus: "PAID",
-        orderStatus: "CONFIRMED",
-        stripeSessionId: session.id,
-        stripePaymentIntentId,
-        paidAt,
-        updatedAt: now,
+      $pull: {
+        items: { $or: purchasedFilters },
       },
-    },
-    { returnDocument: "after" }
+      $set: { updatedAt: now },
+    }
   );
+}
 
-  await getPaymentsCollection().updateOne(
-    { stripeSessionId: session.id },
+async function clearPurchasedCartItemsSafely({
+  ordersCollection,
+  order,
+  userId,
+  now,
+}) {
+  if (!order || order.cartClearedAt) {
+    return;
+  }
+
+  try {
+    await clearPurchasedCartItems({
+      userId,
+      orderItems: order.items,
+      now,
+    });
+
+    await ordersCollection.updateOne(
+      { _id: order._id, cartClearedAt: { $exists: false } },
+      { $set: { cartClearedAt: now } }
+    );
+  } catch {
+    // Payment confirmation is authoritative; leave cartClearedAt unset so a retry can clean up.
+  }
+}
+
+async function markPaymentSucceeded({
+  paymentsCollection,
+  orderId,
+  userId,
+  stripeSessionId,
+  stripePaymentIntentId,
+  amount,
+  amountCents,
+  currency,
+  paidAt,
+}) {
+  const now = new Date();
+
+  await paymentsCollection.updateOne(
+    { stripeSessionId },
     {
       $set: {
-        orderId: order._id,
+        orderId,
         userId,
-        stripeSessionId: session.id,
+        stripeSessionId,
         stripePaymentIntentId,
-        amount: totalAmount,
-        amountCents: expectedAmountCents,
-        currency: PAYMENT_CURRENCY,
+        amount,
+        amountCents,
+        currency,
         status: PAYMENT_SESSION_STATUS.SUCCEEDED,
         paidAt,
         updatedAt: now,
@@ -623,42 +608,31 @@ async function handleSuccessfulCheckoutSession({ event, session }) {
     },
     { upsert: true }
   );
+}
 
-  await recordSuccessfulTransactionOnce({
-    orderId: order._id,
-    userId,
-    stripeSessionId: session.id,
-    stripePaymentIntentId,
-    stripeEventId: event.id,
-    amount: totalAmount,
-    amountCents: expectedAmountCents,
-    currency: PAYMENT_CURRENCY,
-    paidAt,
-  });
-
-  if (transitionedOrder) {
-    await getCartsCollection().updateOne(
-      { userId },
-      {
-        $set: {
-          items: [],
-          updatedAt: now,
-        },
-      }
-    );
-  }
-
+function buildVerifiedOrderResponse(order, stripeSessionId, alreadyProcessed) {
   return {
-    received: true,
-    handled: true,
-    eventType: event.type,
-    orderId: String(order._id),
-    alreadyProcessed: !transitionedOrder,
+    _id: order._id,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+    totalAmount: order.totalAmount,
+    paidAt: order.paidAt ?? null,
+    createdAt: order.createdAt,
+    sessionId: stripeSessionId,
+    alreadyProcessed,
   };
 }
 
-async function handleFailedCheckoutSession({ event, session }) {
-  const { orderId, userId } = extractSessionIdentifiers(session);
+export async function verifyCheckoutSession({
+  userId: userIdInput,
+  orderId: orderIdInput,
+  sessionId: sessionIdInput,
+  stripe: stripeInput,
+} = {}) {
+  const userId = resolveUserId(userIdInput);
+  const orderId = resolveOrderId(orderIdInput);
+  const sessionId = resolveSessionId(sessionIdInput);
+
   const ordersCollection = getOrdersCollection();
   const order = await ordersCollection.findOne({ _id: orderId });
 
@@ -667,96 +641,266 @@ async function handleFailedCheckoutSession({ event, session }) {
   }
 
   if (String(order.userId) !== String(userId)) {
-    throw createHttpError(400, "Order ownership mismatch in Stripe metadata");
+    throw createHttpError(
+      403,
+      "You do not have permission to verify this order"
+    );
   }
 
-  // Never downgrade an already-paid order.
-  if (order.paymentStatus === "PAID") {
-    return {
-      received: true,
-      handled: true,
-      eventType: event.type,
-      orderId: String(order._id),
-      alreadyProcessed: true,
-    };
-  }
+  const stripe = stripeInput || getStripeClient();
+  let session;
 
-  const now = new Date();
-  const totalAmount = Number(order.totalAmount);
-  const amountCents = Math.round((totalAmount + Number.EPSILON) * 100);
-  const stripePaymentIntentId = extractPaymentIntentId(session);
-
-  await ordersCollection.updateOne(
-    { _id: order._id, paymentStatus: { $ne: "PAID" } },
-    {
-      $set: {
-        paymentStatus: PAYMENT_STATUS.UNPAID,
-        stripeSessionId: session.id,
-        updatedAt: now,
-      },
+  try {
+    session = await stripe.checkout.sessions.retrieve(sessionId);
+  } catch (error) {
+    if (isStripeResourceMissingError(error)) {
+      throw createHttpError(400, "Checkout session could not be found");
     }
+
+    throw error;
+  }
+
+  if (!session || typeof session !== "object") {
+    throw createHttpError(400, "Checkout session could not be found");
+  }
+
+  const metadataUserId = session.metadata?.userId;
+
+  if (typeof metadataUserId !== "string" || metadataUserId !== String(userId)) {
+    throw createHttpError(
+      403,
+      "You do not have permission to verify this session"
+    );
+  }
+
+  const orderIdString = String(order._id);
+  const metadataOrderId =
+    typeof session.metadata?.orderId === "string"
+      ? session.metadata.orderId
+      : null;
+  const clientReferenceId =
+    typeof session.client_reference_id === "string"
+      ? session.client_reference_id
+      : null;
+
+  if (!metadataOrderId && !clientReferenceId) {
+    throw createHttpError(
+      400,
+      "Checkout session is missing an order reference"
+    );
+  }
+
+  if (metadataOrderId && metadataOrderId !== orderIdString) {
+    throw createHttpError(400, "Checkout session order mismatch");
+  }
+
+  if (clientReferenceId && clientReferenceId !== orderIdString) {
+    throw createHttpError(400, "Checkout session order mismatch");
+  }
+
+  if (session.status !== "complete") {
+    throw createHttpError(400, "Checkout session is not complete");
+  }
+
+  if (session.payment_status !== "paid") {
+    throw createHttpError(400, "Payment has not been completed");
+  }
+
+  const totalAmount = Number(order.totalAmount);
+  const expectedAmountCents = Math.round(
+    (totalAmount + Number.EPSILON) * 100
   );
-
-  await getPaymentsCollection().updateOne(
-    { stripeSessionId: session.id },
-    {
-      $set: {
-        orderId: order._id,
-        userId,
-        stripeSessionId: session.id,
-        stripePaymentIntentId,
-        amount: totalAmount,
-        amountCents,
-        currency: PAYMENT_CURRENCY,
-        status: PAYMENT_SESSION_STATUS.FAILED,
-        updatedAt: now,
-      },
-      $setOnInsert: {
-        createdAt: now,
-      },
-    },
-    { upsert: true }
-  );
-
-  await upsertTransactionBySession({
-    orderId: order._id,
-    userId,
-    stripeSessionId: session.id,
-    stripePaymentIntentId,
-    stripeEventId: event.id,
-    amount: totalAmount,
-    amountCents,
-    currency: PAYMENT_CURRENCY,
-    status: TRANSACTION_STATUS.FAILED,
-    paidAt: null,
-  });
-
-  return {
-    received: true,
-    handled: true,
-    eventType: event.type,
-    orderId: String(order._id),
-  };
-}
-
-export async function handleStripeWebhook({ rawBody, signature }) {
-  const event = constructStripeWebhookEvent({ rawBody, signature });
-  const session = event?.data?.object;
 
   if (
-    event.type === STRIPE_WEBHOOK_EVENTS.CHECKOUT_SESSION_COMPLETED ||
-    event.type === STRIPE_WEBHOOK_EVENTS.CHECKOUT_SESSION_ASYNC_PAYMENT_SUCCEEDED
+    !Number.isFinite(totalAmount) ||
+    !Number.isSafeInteger(expectedAmountCents) ||
+    expectedAmountCents <= 0
   ) {
-    return handleSuccessfulCheckoutSession({ event, session });
+    throw createHttpError(400, "Invalid order total amount");
   }
 
-  if (event.type === STRIPE_WEBHOOK_EVENTS.CHECKOUT_SESSION_ASYNC_PAYMENT_FAILED) {
-    return handleFailedCheckoutSession({ event, session });
+  const sessionCurrency =
+    typeof session.currency === "string"
+      ? session.currency.trim().toLowerCase()
+      : null;
+  const expectedCurrency =
+    typeof order.currency === "string" && order.currency.trim()
+      ? order.currency.trim().toLowerCase()
+      : PAYMENT_CURRENCY;
+
+  if (sessionCurrency !== expectedCurrency) {
+    throw createHttpError(400, "Stripe session currency mismatch");
   }
 
-  return {
-    received: true,
-    handled: false,
-    eventType: event.type,
-  };
+  if (session.amount_total !== expectedAmountCents) {
+    throw createHttpError(400, "Stripe session amount mismatch");
+  }
+
+  const stripeSessionId =
+    typeof session.id === "string" && session.id.trim()
+      ? session.id.trim()
+      : sessionId;
+  const stripePaymentIntentId = extractPaymentIntentId(session);
+
+  const isAlreadyPaid =
+    order.orderStatus === ORDER_STATUS.CONFIRMED &&
+    order.paymentStatus === PAYMENT_STATUS.PAID;
+  const isAwaitingPayment =
+    order.orderStatus === ORDER_STATUS.PENDING &&
+    order.paymentStatus === PAYMENT_STATUS.UNPAID;
+
+  if (!isAlreadyPaid && !isAwaitingPayment) {
+    throw createHttpError(409, "Order can no longer be paid");
+  }
+
+  const paymentsCollection = getPaymentsCollection();
+  const now = new Date();
+
+  if (isAlreadyPaid) {
+    const existingPayment = await paymentsCollection.findOne({
+      $or: [
+        { stripeSessionId },
+        {
+          orderId: order._id,
+          userId,
+          status: PAYMENT_SESSION_STATUS.SUCCEEDED,
+        },
+      ],
+    });
+
+    if (
+      !existingPayment ||
+      existingPayment.status !== PAYMENT_SESSION_STATUS.SUCCEEDED
+    ) {
+      await markPaymentSucceeded({
+        paymentsCollection,
+        orderId: order._id,
+        userId,
+        stripeSessionId,
+        stripePaymentIntentId,
+        amount: totalAmount,
+        amountCents: expectedAmountCents,
+        currency: expectedCurrency,
+        paidAt: order.paidAt instanceof Date ? order.paidAt : now,
+      });
+    }
+
+    await clearPurchasedCartItemsSafely({
+      ordersCollection,
+      order,
+      userId,
+      now,
+    });
+
+    return buildVerifiedOrderResponse(order, stripeSessionId, true);
+  }
+
+  const transitionedOrder = await ordersCollection.findOneAndUpdate(
+    {
+      _id: order._id,
+      userId,
+      orderStatus: ORDER_STATUS.PENDING,
+      paymentStatus: PAYMENT_STATUS.UNPAID,
+    },
+    {
+      $set: {
+        paymentStatus: PAYMENT_STATUS.PAID,
+        orderStatus: ORDER_STATUS.CONFIRMED,
+        stripeSessionId,
+        stripePaymentIntentId,
+        paidAt: now,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!transitionedOrder) {
+    const currentOrder = await ordersCollection.findOne({
+      _id: order._id,
+      userId,
+    });
+
+    if (!currentOrder) {
+      throw createHttpError(404, "Order not found");
+    }
+
+    if (
+      currentOrder.orderStatus === ORDER_STATUS.CONFIRMED &&
+      currentOrder.paymentStatus === PAYMENT_STATUS.PAID
+    ) {
+      const existingPayment = await paymentsCollection.findOne({
+        $or: [
+          { stripeSessionId },
+          {
+            orderId: currentOrder._id,
+            userId,
+            status: PAYMENT_SESSION_STATUS.SUCCEEDED,
+          },
+        ],
+      });
+
+      if (
+        !existingPayment ||
+        existingPayment.status !== PAYMENT_SESSION_STATUS.SUCCEEDED
+      ) {
+        await markPaymentSucceeded({
+          paymentsCollection,
+          orderId: currentOrder._id,
+          userId,
+          stripeSessionId,
+          stripePaymentIntentId,
+          amount: totalAmount,
+          amountCents: expectedAmountCents,
+          currency: expectedCurrency,
+          paidAt: currentOrder.paidAt instanceof Date ? currentOrder.paidAt : now,
+        });
+      }
+
+      await clearPurchasedCartItemsSafely({
+        ordersCollection,
+        order: currentOrder,
+        userId,
+        now,
+      });
+
+      return buildVerifiedOrderResponse(
+        currentOrder,
+        stripeSessionId,
+        true
+      );
+    }
+
+    throw createHttpError(
+      409,
+      "Order state changed and can no longer be verified"
+    );
+  }
+
+  await markPaymentSucceeded({
+    paymentsCollection,
+    orderId: transitionedOrder._id,
+    userId,
+    stripeSessionId,
+    stripePaymentIntentId,
+    amount: totalAmount,
+    amountCents: expectedAmountCents,
+    currency: expectedCurrency,
+    paidAt: transitionedOrder.paidAt instanceof Date
+      ? transitionedOrder.paidAt
+      : now,
+  });
+
+  await clearPurchasedCartItemsSafely({
+    ordersCollection,
+    order: transitionedOrder,
+    userId,
+    now,
+  });
+
+  return buildVerifiedOrderResponse(
+    transitionedOrder,
+    stripeSessionId,
+    false
+  );
 }

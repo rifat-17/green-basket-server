@@ -1,6 +1,6 @@
 import {
   createCheckoutSession,
-  handleStripeWebhook,
+  verifyCheckoutSession,
 } from "./payments.service.js";
 
 export async function createCheckoutSessionHandler(req, res, next) {
@@ -20,19 +20,21 @@ export async function createCheckoutSessionHandler(req, res, next) {
   }
 }
 
-export async function stripeWebhookHandler(req, res, next) {
+export async function verifyCheckoutSessionHandler(req, res, next) {
   try {
-    const result = await handleStripeWebhook({
-      rawBody: req.body,
-      signature: req.headers["stripe-signature"],
+    const result = await verifyCheckoutSession({
+      userId: req.user.id,
+      orderId: req.body?.orderId,
+      sessionId: req.body?.sessionId,
     });
 
     res.status(200).json({
       success: true,
-      message: "Webhook processed",
+      message: "Payment verified successfully",
       data: result,
     });
   } catch (error) {
     next(error);
   }
 }
+

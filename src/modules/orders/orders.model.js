@@ -1,5 +1,9 @@
 import { db } from "../../config/db.js";
-import { ORDERS_COLLECTION } from "./orders.constant.js";
+import {
+  ORDERS_COLLECTION,
+  ORDER_STATUS,
+  PAYMENT_STATUS,
+} from "./orders.constant.js";
 
 /**
  * Order document shape:
@@ -26,6 +30,19 @@ export async function ensureOrderIndexes() {
   await collection.createIndex(
     { userId: 1, createdAt: -1 },
     { name: "orders_userId_createdAt" }
+  );
+
+  await collection.createIndex(
+    { userId: 1, cartFingerprint: 1 },
+    {
+      name: "orders_userId_cartFingerprint_pending_unpaid_unique",
+      unique: true,
+      partialFilterExpression: {
+        orderStatus: ORDER_STATUS.PENDING,
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+        cartFingerprint: { $type: "string" },
+      },
+    }
   );
 
   return collection;

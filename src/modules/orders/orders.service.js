@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 
 import { getCartsCollection } from "../carts/carts.model.js";
@@ -52,6 +53,112 @@ function getDeliveryInfoInput(body) {
   return Object.prototype.hasOwnProperty.call(safeBody, "deliveryInfo")
     ? safeBody.deliveryInfo
     : safeBody;
+}
+
+const orderMutationLocks = new Map();
+
+async function withOrderMutationLock(lockKey, task) {
+  const previous = orderMutationLocks.get(lockKey) ?? Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const queued = previous.then(() => current);
+
+  orderMutationLocks.set(lockKey, queued);
+
+  await previous;
+
+  try {
+    return await task();
+  } finally {
+    release();
+
+    if (orderMutationLocks.get(lockKey) === queued) {
+      orderMutationLocks.delete(lockKey);
+    }
+  }
+}
+
+function getOrderItemSignature(items) {
+  if (!Array.isArray(items)) {
+    return "";
+  }
+
+  return items
+    .map((item) =>
+      [
+        String(item?.productId),
+        Number(item?.quantity),
+        Number(item?.price),
+        Number(item?.subtotal),
+      ].join(":")
+    )
+    .sort()
+    .join("|");
+}
+
+function buildCartFingerprint(items) {
+  return createHash("sha256")
+    .update(getOrderItemSignature(items))
+    .digest("hex");
+}
+
+function areOrderItemsMatching(orderItems, currentItems) {
+  return (
+    getOrderItemSignature(orderItems) === getOrderItemSignature(currentItems)
+  );
+}
+
+function toOrderResponse(order) {
+  const { cartFingerprint: _cartFingerprint, ...response } = order;
+  return response;
+}
+
+async function findReusablePendingOrder(ordersCollection, userId, items) {
+  const pendingOrders = await ordersCollection
+    .find(
+      {
+        userId,
+        orderStatus: ORDER_STATUS.PENDING,
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+      },
+      { projection: { _id: 1, items: 1 } }
+    )
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  return (
+    pendingOrders.find((order) =>
+      areOrderItemsMatching(order.items, items)
+    ) ?? null
+  );
+}
+
+async function reusePendingOrder({
+  ordersCollection,
+  orderId,
+  userId,
+  deliveryInfo,
+  cartFingerprint,
+  now,
+}) {
+  return ordersCollection.findOneAndUpdate(
+    {
+      _id: orderId,
+      userId,
+      orderStatus: ORDER_STATUS.PENDING,
+      paymentStatus: PAYMENT_STATUS.UNPAID,
+    },
+    {
+      $set: {
+        deliveryInfo,
+        cartFingerprint,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after" }
+  );
 }
 
 export async function createOrder({ userId: userIdInput, body = {} } = {}) {
@@ -129,27 +236,72 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
   const totalAmount = roundCurrency(
     items.reduce((sum, item) => sum + item.subtotal, 0)
   );
-  const now = new Date();
+  const cartFingerprint = buildCartFingerprint(items);
+  const ordersCollection = getOrdersCollection();
 
-  const order = {
-    userId,
-    deliveryInfo,
-    items,
-    totalAmount,
-    orderStatus: ORDER_STATUS.PENDING,
-    paymentStatus: PAYMENT_STATUS.UNPAID,
-    createdAt: now,
-    updatedAt: now,
-  };
+  return withOrderMutationLock(String(userId), async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const reusableOrder = await findReusablePendingOrder(
+        ordersCollection,
+        userId,
+        items
+      );
 
-  try {
-    const result = await getOrdersCollection().insertOne(order);
-    return { ...order, _id: result.insertedId };
-  } catch (error) {
-    const dbError = new Error("Failed to create order", { cause: error });
-    dbError.statusCode = 500;
-    throw dbError;
-  }
+      if (reusableOrder) {
+        try {
+          const updatedOrder = await reusePendingOrder({
+            ordersCollection,
+            orderId: reusableOrder._id,
+            userId,
+            deliveryInfo,
+            cartFingerprint,
+            now: new Date(),
+          });
+
+          if (updatedOrder) {
+            return toOrderResponse(updatedOrder);
+          }
+        } catch (error) {
+          if (error?.code !== 11000) {
+            throw error;
+          }
+        }
+
+        continue;
+      }
+
+      const now = new Date();
+      const order = {
+        userId,
+        deliveryInfo,
+        items,
+        totalAmount,
+        orderStatus: ORDER_STATUS.PENDING,
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+        cartFingerprint,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      try {
+        const result = await ordersCollection.insertOne(order);
+        return toOrderResponse({ ...order, _id: result.insertedId });
+      } catch (error) {
+        if (error?.code === 11000) {
+          continue;
+        }
+
+        const dbError = new Error("Failed to create order", { cause: error });
+        dbError.statusCode = 500;
+        throw dbError;
+      }
+    }
+
+    throw createHttpError(
+      409,
+      "Checkout is already in progress for this cart; please retry"
+    );
+  });
 }
 
 function hasStoreName(item) {
