@@ -116,6 +116,10 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
     return {
       productId: product._id,
       name: product.name,
+      storeName:
+        typeof product.storeName === "string" && product.storeName.trim()
+          ? product.storeName
+          : null,
       price,
       quantity,
       subtotal: roundCurrency(price * quantity),
@@ -146,6 +150,91 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
     dbError.statusCode = 500;
     throw dbError;
   }
+}
+
+function hasStoreName(item) {
+  return typeof item?.storeName === "string" && item.storeName.trim() !== "";
+}
+
+function toLookupObjectId(productId) {
+  if (productId instanceof ObjectId) {
+    return productId;
+  }
+
+  if (typeof productId === "string" && ObjectId.isValid(productId)) {
+    return new ObjectId(productId);
+  }
+
+  return null;
+}
+
+async function getProductStoreNamesByProductId(items) {
+  const productIds = items
+    .filter((item) => !hasStoreName(item))
+    .map((item) => toLookupObjectId(item?.productId))
+    .filter(Boolean);
+
+  if (productIds.length === 0) {
+    return new Map();
+  }
+
+  const products = await getProductsCollection()
+    .find(
+      { _id: { $in: productIds } },
+      { projection: { storeName: 1 } }
+    )
+    .toArray();
+
+  return new Map(
+    products
+      .filter(
+        (product) =>
+          typeof product.storeName === "string" &&
+          product.storeName.trim() !== ""
+      )
+      .map((product) => [String(product._id), product.storeName])
+  );
+}
+
+export async function getCustomerOrders({ userId: userIdInput } = {}) {
+  const userId = resolveUserId(userIdInput);
+
+  const orders = await getOrdersCollection()
+    .find(
+      { userId },
+      {
+        projection: {
+          _id: 1,
+          createdAt: 1,
+          totalAmount: 1,
+          paymentStatus: 1,
+          orderStatus: 1,
+          items: 1,
+        },
+      }
+    )
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  const allItems = orders.flatMap((order) =>
+    Array.isArray(order.items) ? order.items : []
+  );
+  const storeNameByProductId = await getProductStoreNamesByProductId(allItems);
+
+  return orders.map((order) => ({
+    _id: order._id,
+    createdAt: order.createdAt,
+    totalAmount: order.totalAmount,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+    items: (Array.isArray(order.items) ? order.items : []).map((item) => ({
+      name: item?.name ?? null,
+      quantity: item?.quantity ?? null,
+      storeName: hasStoreName(item)
+        ? item.storeName
+        : storeNameByProductId.get(String(item?.productId)) ?? null,
+    })),
+  }));
 }
 
 export async function getCustomerOrderStatus({

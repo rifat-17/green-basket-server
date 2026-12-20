@@ -1,4 +1,8 @@
-import { createOrder, getCustomerOrderStatus } from "./orders.service.js";
+import {
+  createOrder,
+  getCustomerOrders,
+  getCustomerOrderStatus,
+} from "./orders.service.js";
 
 export async function createOrderHandler(req, res, next) {
   try {
@@ -11,6 +15,20 @@ export async function createOrderHandler(req, res, next) {
       success: true,
       message: "Order created successfully",
       data: order,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getCustomerOrdersHandler(req, res, next) {
+  try {
+    const orders = await getCustomerOrders({ userId: req.user.id });
+
+    res.status(200).json({
+      success: true,
+      message: "Orders retrieved successfully",
+      data: orders,
     });
   } catch (error) {
     next(error);
