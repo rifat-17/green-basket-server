@@ -144,7 +144,7 @@ export async function createCheckoutSession({ userId: userIdInput, orderId: orde
 
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
-    payment_method_types: ["card"],
+    allowed_payment_method_types: ["card"],
     client_reference_id: orderIdString,
     line_items: [
       {
@@ -162,8 +162,8 @@ export async function createCheckoutSession({ userId: userIdInput, orderId: orde
       orderId: orderIdString,
       userId: userIdString,
     },
-    success_url: `${clientOrigin}/checkout/success?session_id={CHECKOUT_SESSION_ID}&orderId=${orderIdString}`,
-    cancel_url: `${clientOrigin}/checkout/cancel?orderId=${orderIdString}`,
+    success_url: `${clientOrigin}/dashboard/customer/success?session_id={CHECKOUT_SESSION_ID}&orderId=${orderIdString}`,
+    cancel_url: `${clientOrigin}/dashboard/customer/cancel?orderId=${orderIdString}`,
   });
 
   if (!session?.id || !session?.url) {
