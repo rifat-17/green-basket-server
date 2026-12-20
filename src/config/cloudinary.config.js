@@ -1,6 +1,7 @@
 import { v2 as cloudinary } from "cloudinary";
 
 export const PRODUCT_IMAGE_FOLDER = "greenbasket/products";
+export const PROFILE_IMAGE_FOLDER = "greenbasket/profiles";
 
 const REQUIRED_ENV_KEYS = [
   "CLOUDINARY_CLOUD_NAME",
