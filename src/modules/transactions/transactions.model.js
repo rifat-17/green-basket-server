@@ -1,5 +1,8 @@
 import { db } from "../../config/db.js";
-import { TRANSACTIONS_COLLECTION } from "./transactions.constant.js";
+import {
+  TRANSACTION_STATUS,
+  TRANSACTIONS_COLLECTION,
+} from "./transactions.constant.js";
 
 /**
  * Transaction document shape:
@@ -39,6 +42,14 @@ export async function ensureTransactionIndexes() {
     collection.createIndex(
       { orderId: 1, createdAt: -1 },
       { name: "transactions_orderId_createdAt" }
+    ),
+    collection.createIndex(
+      { orderId: 1 },
+      {
+        name: "transactions_orderId_succeeded_unique",
+        unique: true,
+        partialFilterExpression: { status: TRANSACTION_STATUS.SUCCEEDED },
+      }
     ),
     collection.createIndex(
       { userId: 1, createdAt: -1 },

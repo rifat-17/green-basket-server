@@ -6,7 +6,7 @@ import { resolveUserId } from "../carts/carts.service.js";
 import { ORDER_STATUS, PAYMENT_STATUS } from "../orders/orders.constant.js";
 import { getOrdersCollection } from "../orders/orders.model.js";
 import { TRANSACTION_STATUS } from "../transactions/transactions.constant.js";
-import { upsertTransactionBySession } from "../transactions/transactions.service.js";
+import { upsertTransactionBySession, recordSuccessfulTransactionOnce } from "../transactions/transactions.service.js";
 import {
   PAYMENT_CURRENCY,
   PAYMENT_SESSION_STATUS,
@@ -344,7 +344,7 @@ async function handleSuccessfulCheckoutSession({ event, session }) {
     { upsert: true }
   );
 
-  await upsertTransactionBySession({
+  await recordSuccessfulTransactionOnce({
     orderId: order._id,
     userId,
     stripeSessionId: session.id,
@@ -353,7 +353,6 @@ async function handleSuccessfulCheckoutSession({ event, session }) {
     amount: totalAmount,
     amountCents: expectedAmountCents,
     currency: PAYMENT_CURRENCY,
-    status: TRANSACTION_STATUS.SUCCEEDED,
     paidAt,
   });
 

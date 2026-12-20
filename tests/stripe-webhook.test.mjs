@@ -455,3 +455,291 @@ test("7. failed asynchronous payment remains UNPAID and records FAILED status", 
   const cart = await db.collection("carts").findOne({ userId });
   assert.equal(cart?.items?.length, 1);
 });
+
+test("8. two different successful sessions for one order produce one SUCCEEDED transaction", async () => {
+  const { userId, orderId, sessionId: firstSessionId } = await seedOrderAndCart({
+    totalAmount: 64,
+  });
+  const secondSessionId = `cs_test_${new ObjectId()}`;
+  createdSessionIds.push(secondSessionId);
+
+  const firstEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_first_session_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId: firstSessionId,
+        orderId,
+        userId,
+        amountTotal: 6400,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_first_session_001",
+      }),
+    })
+  );
+  const firstSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: firstEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const firstRes = await postWebhook(firstEventRaw, firstSignature);
+  assert.equal(firstRes.status, 200);
+  assert.equal(firstRes.payload?.data?.alreadyProcessed, false);
+
+  const orderAfterFirst = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(orderAfterFirst?.paymentStatus, "PAID");
+  assert.equal(orderAfterFirst?.stripeSessionId, firstSessionId);
+
+  const secondEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_second_session_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId: secondSessionId,
+        orderId,
+        userId,
+        amountTotal: 6400,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_second_session_001",
+      }),
+    })
+  );
+  const secondSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: secondEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const secondRes = await postWebhook(secondEventRaw, secondSignature);
+  assert.equal(secondRes.status, 200);
+  assert.equal(secondRes.payload?.data?.alreadyProcessed, true);
+
+  const succeededTransactions = await db
+    .collection("transactions")
+    .find({ orderId, status: "SUCCEEDED" })
+    .toArray();
+  assert.equal(succeededTransactions.length, 1);
+  assert.equal(succeededTransactions[0]?.stripeSessionId, firstSessionId);
+
+  const orderAfterSecond = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(orderAfterSecond?.stripeSessionId, firstSessionId);
+  assert.deepEqual(orderAfterSecond?.paidAt, orderAfterFirst?.paidAt);
+});
+
+test("9. already-PAID order with no transaction gets its transaction on webhook retry", async () => {
+  const { userId, orderId, sessionId } = await seedOrderAndCart({
+    totalAmount: 12.5,
+  });
+  const paidAt = new Date(Date.now() - 60_000);
+
+  await db.collection("orders").updateOne(
+    { _id: orderId },
+    {
+      $set: {
+        paymentStatus: "PAID",
+        orderStatus: "CONFIRMED",
+        paidAt,
+      },
+    }
+  );
+
+  assert.equal(
+    await db.collection("transactions").countDocuments({ orderId }),
+    0
+  );
+
+  const eventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_crash_recovery_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId,
+        orderId,
+        userId,
+        amountTotal: 1250,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_crash_recovery_001",
+      }),
+    })
+  );
+  const signature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: eventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const res = await postWebhook(eventRaw, signature);
+  assert.equal(res.status, 200);
+  assert.equal(res.payload?.data?.alreadyProcessed, true);
+
+  const transactions = await db
+    .collection("transactions")
+    .find({ orderId, status: "SUCCEEDED" })
+    .toArray();
+  assert.equal(transactions.length, 1);
+  assert.equal(transactions[0]?.stripeSessionId, sessionId);
+  assert.equal(transactions[0]?.paidAt?.getTime(), paidAt.getTime());
+
+  const transactionBeforeRetry = transactions[0];
+
+  const retrySignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: eventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+  const retryRes = await postWebhook(eventRaw, retrySignature);
+  assert.equal(retryRes.status, 200);
+  assert.equal(retryRes.payload?.data?.alreadyProcessed, true);
+
+  const transactionsAfterRetry = await db
+    .collection("transactions")
+    .find({ orderId, status: "SUCCEEDED" })
+    .toArray();
+  assert.equal(transactionsAfterRetry.length, 1);
+  assert.deepEqual(transactionsAfterRetry[0], transactionBeforeRetry);
+});
+
+test("10. FAILED transaction followed by successful retry creates both records", async () => {
+  const { userId, orderId, sessionId: failedSessionId } = await seedOrderAndCart({
+    totalAmount: 20,
+  });
+  const successSessionId = `cs_test_${new ObjectId()}`;
+  createdSessionIds.push(successSessionId);
+
+  const failedEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_failed_before_retry_${new ObjectId()}`,
+      type: "checkout.session.async_payment_failed",
+      session: makeSessionPayload({
+        sessionId: failedSessionId,
+        orderId,
+        userId,
+        amountTotal: 2000,
+        currency: "usd",
+        paymentStatus: "unpaid",
+        paymentIntent: "pi_test_failed_before_retry_001",
+      }),
+    })
+  );
+  const failedSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: failedEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const failedRes = await postWebhook(failedEventRaw, failedSignature);
+  assert.equal(failedRes.status, 200);
+
+  const orderAfterFailure = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(orderAfterFailure?.paymentStatus, "UNPAID");
+  assert.equal(orderAfterFailure?.orderStatus, "PENDING");
+
+  const successEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_success_after_failure_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId: successSessionId,
+        orderId,
+        userId,
+        amountTotal: 2000,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_success_after_failure_001",
+      }),
+    })
+  );
+  const successSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: successEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const successRes = await postWebhook(successEventRaw, successSignature);
+  assert.equal(successRes.status, 200);
+  assert.equal(successRes.payload?.data?.alreadyProcessed, false);
+
+  const transactions = await db
+    .collection("transactions")
+    .find({ orderId })
+    .toArray();
+  assert.equal(transactions.length, 2);
+
+  const failedTransaction = transactions.find(
+    (transaction) => transaction.stripeSessionId === failedSessionId
+  );
+  const succeededTransaction = transactions.find(
+    (transaction) => transaction.stripeSessionId === successSessionId
+  );
+
+  assert.equal(failedTransaction?.status, "FAILED");
+  assert.equal(failedTransaction?.paidAt, null);
+  assert.equal(succeededTransaction?.status, "SUCCEEDED");
+
+  const orderAfterSuccess = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(orderAfterSuccess?.paymentStatus, "PAID");
+  assert.equal(orderAfterSuccess?.orderStatus, "CONFIRMED");
+});
+
+test("11. concurrent successful webhook deliveries produce one SUCCEEDED transaction", async () => {
+  const { userId, orderId, sessionId: firstSessionId } = await seedOrderAndCart({
+    totalAmount: 33.33,
+  });
+  const secondSessionId = `cs_test_${new ObjectId()}`;
+  createdSessionIds.push(secondSessionId);
+
+  const firstEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_concurrent_first_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId: firstSessionId,
+        orderId,
+        userId,
+        amountTotal: 3333,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_concurrent_first_001",
+      }),
+    })
+  );
+  const secondEventRaw = JSON.stringify(
+    makeWebhookEvent({
+      id: `evt_concurrent_second_${new ObjectId()}`,
+      type: "checkout.session.completed",
+      session: makeSessionPayload({
+        sessionId: secondSessionId,
+        orderId,
+        userId,
+        amountTotal: 3333,
+        currency: "usd",
+        paymentStatus: "paid",
+        paymentIntent: "pi_test_concurrent_second_001",
+      }),
+    })
+  );
+
+  const firstSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: firstEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+  const secondSignature = stripeHelper.webhooks.generateTestHeaderString({
+    payload: secondEventRaw,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+
+  const [firstRes, secondRes] = await Promise.all([
+    postWebhook(firstEventRaw, firstSignature),
+    postWebhook(secondEventRaw, secondSignature),
+  ]);
+
+  assert.equal(firstRes.status, 200);
+  assert.equal(secondRes.status, 200);
+
+  const succeededCount = await db
+    .collection("transactions")
+    .countDocuments({ orderId, status: "SUCCEEDED" });
+  assert.equal(succeededCount, 1);
+
+  const order = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(order?.paymentStatus, "PAID");
+  assert.equal(order?.orderStatus, "CONFIRMED");
+});
