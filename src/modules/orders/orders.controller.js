@@ -1,4 +1,5 @@
 import {
+  cancelCustomerOrder,
   createOrder,
   getCustomerOrders,
   getCustomerOrderStatus,
@@ -29,6 +30,23 @@ export async function getCustomerOrdersHandler(req, res, next) {
       success: true,
       message: "Orders retrieved successfully",
       data: orders,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function cancelCustomerOrderHandler(req, res, next) {
+  try {
+    const order = await cancelCustomerOrder({
+      userId: req.user.id,
+      orderId: req.params?.orderId,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Order cancelled successfully",
+      data: order,
     });
   } catch (error) {
     next(error);

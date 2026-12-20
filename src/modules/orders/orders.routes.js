@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.js";
 import {
+  cancelCustomerOrderHandler,
   createOrderHandler,
   getCustomerOrdersHandler,
   getCustomerOrderStatusHandler,
@@ -21,6 +22,13 @@ router.get(
   verifyToken,
   authorizeRoles("CUSTOMER"),
   getCustomerOrdersHandler
+);
+
+router.patch(
+  "/:orderId/cancel",
+  verifyToken,
+  authorizeRoles("CUSTOMER"),
+  cancelCustomerOrderHandler
 );
 
 router.get(

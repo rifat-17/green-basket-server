@@ -237,6 +237,64 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
   }));
 }
 
+export async function cancelCustomerOrder({
+  userId: userIdInput,
+  orderId: orderIdInput,
+} = {}) {
+  const userId = resolveUserId(userIdInput);
+  const orderId = resolveOrderId(orderIdInput);
+  const ordersCollection = getOrdersCollection();
+
+  const order = await ordersCollection.findOne({ _id: orderId, userId });
+
+  if (!order) {
+    throw createHttpError(404, "Order not found");
+  }
+
+  if (
+    order.orderStatus !== ORDER_STATUS.PENDING ||
+    order.paymentStatus !== PAYMENT_STATUS.UNPAID
+  ) {
+    throw createHttpError(
+      409,
+      "Only pending unpaid orders can be cancelled"
+    );
+  }
+
+  const now = new Date();
+  const updatedOrder = await ordersCollection.findOneAndUpdate(
+    {
+      _id: orderId,
+      userId,
+      orderStatus: ORDER_STATUS.PENDING,
+      paymentStatus: PAYMENT_STATUS.UNPAID,
+    },
+    {
+      $set: {
+        orderStatus: ORDER_STATUS.CANCELLED,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!updatedOrder) {
+    throw createHttpError(
+      409,
+      "Order state changed and can no longer be cancelled"
+    );
+  }
+
+  return {
+    _id: updatedOrder._id,
+    orderStatus: updatedOrder.orderStatus,
+    paymentStatus: updatedOrder.paymentStatus,
+    totalAmount: updatedOrder.totalAmount,
+    createdAt: updatedOrder.createdAt,
+    updatedAt: updatedOrder.updatedAt,
+  };
+}
+
 export async function getCustomerOrderStatus({
   userId: userIdInput,
   orderId: orderIdInput,

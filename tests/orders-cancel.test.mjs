@@ -1,0 +1,328 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { ObjectId } from "mongodb";
+
+import app from "../src/app.js";
+import { client, connectToMongoDB, db } from "../src/config/db.js";
+
+const ISSUER = "http://orders-cancel-test.local";
+const AUDIENCE = "orders-cancel-test.local";
+const TEST_PREFIX = "orders-cancel-test-";
+
+const originalEnv = {
+  BETTER_AUTH_JWKS_URL: process.env.BETTER_AUTH_JWKS_URL,
+  BETTER_AUTH_JWT_ISSUER: process.env.BETTER_AUTH_JWT_ISSUER,
+  BETTER_AUTH_JWT_AUDIENCE: process.env.BETTER_AUTH_JWT_AUDIENCE,
+  BETTER_AUTH_JWT_ALGORITHMS: process.env.BETTER_AUTH_JWT_ALGORITHMS,
+};
+
+let jwksServer;
+let apiServer;
+let apiBaseUrl;
+let privateKey;
+
+const users = {};
+const tokens = {};
+const createdUserIds = [];
+const createdOrderIds = [];
+
+function signToken(userId) {
+  return new SignJWT({})
+    .setProtectedHeader({ alg: "EdDSA", kid: "orders-cancel-test-key" })
+    .setSubject(userId)
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(privateKey);
+}
+
+async function cancelOrder(orderId, token) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetch(
+    `${apiBaseUrl}/api/v1/orders/${orderId}/cancel`,
+    { method: "PATCH", headers }
+  );
+  const payload = await response.json().catch(() => null);
+  return { status: response.status, payload };
+}
+
+function buildOrder(overrides = {}) {
+  const now = new Date();
+  return {
+    userId: new ObjectId(users.customerA),
+    deliveryInfo: {
+      customerName: "Customer A",
+      contactNumber: "555-0101",
+      address: "123 Pine St",
+    },
+    items: [],
+    totalAmount: 10,
+    orderStatus: "PENDING",
+    paymentStatus: "UNPAID",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+async function insertOrder(overrides = {}) {
+  const result = await db.collection("orders").insertOne(buildOrder(overrides));
+  createdOrderIds.push(result.insertedId);
+  return result.insertedId;
+}
+
+before(async () => {
+  await connectToMongoDB();
+
+  const { publicKey, privateKey: priv } = await generateKeyPair("EdDSA");
+  privateKey = priv;
+  const publicJwk = await exportJWK(publicKey);
+  publicJwk.kid = "orders-cancel-test-key";
+  publicJwk.alg = "EdDSA";
+  publicJwk.use = "sig";
+
+  jwksServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ keys: [publicJwk] }));
+  });
+  await new Promise((resolve) => jwksServer.listen(0, "127.0.0.1", resolve));
+  const jwksAddr = jwksServer.address();
+
+  process.env.BETTER_AUTH_JWKS_URL = `http://127.0.0.1:${jwksAddr.port}`;
+  process.env.BETTER_AUTH_JWT_ISSUER = ISSUER;
+  process.env.BETTER_AUTH_JWT_AUDIENCE = AUDIENCE;
+  process.env.BETTER_AUTH_JWT_ALGORITHMS = "EdDSA";
+
+  apiServer = http.createServer(app);
+  await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+  const apiAddr = apiServer.address();
+  apiBaseUrl = `http://127.0.0.1:${apiAddr.port}`;
+
+  const now = new Date();
+  const userDocs = [
+    {
+      name: "Orders Cancel Customer A",
+      email: `${TEST_PREFIX}customer-a@example.com`,
+      role: "CUSTOMER",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      name: "Orders Cancel Customer B",
+      email: `${TEST_PREFIX}customer-b@example.com`,
+      role: "CUSTOMER",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      name: "Orders Cancel Manager",
+      email: `${TEST_PREFIX}manager@example.com`,
+      role: "STORE_MANAGER",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const insertResult = await db.collection("user").insertMany(userDocs);
+  const [customerAId, customerBId, managerId] = Object.values(
+    insertResult.insertedIds
+  );
+
+  createdUserIds.push(customerAId, customerBId, managerId);
+  users.customerA = String(customerAId);
+  users.customerB = String(customerBId);
+  users.manager = String(managerId);
+
+  tokens.customerA = await signToken(users.customerA);
+  tokens.customerB = await signToken(users.customerB);
+  tokens.manager = await signToken(users.manager);
+});
+
+after(async () => {
+  if (createdOrderIds.length > 0) {
+    await db
+      .collection("orders")
+      .deleteMany({ _id: { $in: createdOrderIds } });
+  }
+  if (createdUserIds.length > 0) {
+    await db.collection("user").deleteMany({ _id: { $in: createdUserIds } });
+  }
+
+  for (const [key, value] of Object.entries(originalEnv)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+
+  if (apiServer) {
+    await new Promise((resolve) => apiServer.close(resolve));
+  }
+  if (jwksServer) {
+    await new Promise((resolve) => jwksServer.close(resolve));
+  }
+  await client.close();
+});
+
+test("rejects unauthenticated requests with 401", async () => {
+  const { status, payload } = await cancelOrder(new ObjectId().toString());
+  assert.equal(status, 401);
+  assert.equal(payload.success, false);
+});
+
+test("rejects non-CUSTOMER roles with 403", async () => {
+  const { status, payload } = await cancelOrder(
+    new ObjectId().toString(),
+    tokens.manager
+  );
+  assert.equal(status, 403);
+  assert.equal(payload.success, false);
+});
+
+test("rejects invalid order IDs with 400", async () => {
+  const { status, payload } = await cancelOrder(
+    "not-a-valid-id",
+    tokens.customerA
+  );
+  assert.equal(status, 400);
+  assert.equal(payload.success, false);
+});
+
+test("returns 404 for missing orders and orders owned by another customer", async () => {
+  const missingResult = await cancelOrder(
+    new ObjectId().toString(),
+    tokens.customerA
+  );
+  assert.equal(missingResult.status, 404);
+  assert.equal(missingResult.payload.success, false);
+
+  const otherCustomerOrderId = await insertOrder({
+    userId: new ObjectId(users.customerB),
+  });
+  const beforeOrder = await db
+    .collection("orders")
+    .findOne({ _id: otherCustomerOrderId });
+
+  const ownershipResult = await cancelOrder(
+    String(otherCustomerOrderId),
+    tokens.customerA
+  );
+  assert.equal(ownershipResult.status, 404);
+  assert.equal(ownershipResult.payload.success, false);
+
+  const afterOrder = await db
+    .collection("orders")
+    .findOne({ _id: otherCustomerOrderId });
+  assert.equal(afterOrder.orderStatus, "PENDING");
+  assert.equal(afterOrder.updatedAt.getTime(), beforeOrder.updatedAt.getTime());
+});
+
+test("cancels a pending unpaid order owned by the customer", async () => {
+  const previousUpdatedAt = new Date("2026-01-01T00:00:00.000Z");
+  const createdAt = new Date("2025-12-31T23:00:00.000Z");
+  const orderId = await insertOrder({ createdAt, updatedAt: previousUpdatedAt });
+
+  const { status, payload } = await cancelOrder(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.success, true);
+  assert.equal(payload.message, "Order cancelled successfully");
+  assert.equal(payload.data._id, String(orderId));
+  assert.equal(payload.data.orderStatus, "CANCELLED");
+  assert.equal(payload.data.paymentStatus, "UNPAID");
+  assert.equal(payload.data.createdAt, createdAt.toISOString());
+  assert.ok(new Date(payload.data.updatedAt).getTime() > previousUpdatedAt.getTime());
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.equal(savedOrder.paymentStatus, "UNPAID");
+  assert.ok(savedOrder.updatedAt.getTime() > previousUpdatedAt.getTime());
+});
+
+test("rejects cancelling PAID orders without modifying them", async () => {
+  const paidPendingOrderId = await insertOrder({
+    orderStatus: "PENDING",
+    paymentStatus: "PAID",
+    paidAt: new Date(),
+    stripePaymentIntentId: "pi_test_paid",
+  });
+  const paidConfirmedOrderId = await insertOrder({
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    paidAt: new Date(),
+    stripePaymentIntentId: "pi_test_confirmed",
+  });
+
+  for (const orderId of [paidPendingOrderId, paidConfirmedOrderId]) {
+    const { status, payload } = await cancelOrder(
+      String(orderId),
+      tokens.customerA
+    );
+    assert.equal(status, 409);
+    assert.equal(payload.success, false);
+
+    const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+    assert.notEqual(savedOrder.orderStatus, "CANCELLED");
+    assert.equal(savedOrder.paymentStatus, "PAID");
+  }
+});
+
+test("rejects cancelling non-pending orders without modifying them", async () => {
+  const confirmedOrderId = await insertOrder({
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+  });
+  const alreadyCancelledOrderId = await insertOrder({
+    orderStatus: "CANCELLED",
+    paymentStatus: "UNPAID",
+  });
+
+  for (const orderId of [confirmedOrderId, alreadyCancelledOrderId]) {
+    const beforeOrder = await db.collection("orders").findOne({ _id: orderId });
+    const { status, payload } = await cancelOrder(
+      String(orderId),
+      tokens.customerA
+    );
+    assert.equal(status, 409);
+    assert.equal(payload.success, false);
+
+    const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+    assert.equal(savedOrder.orderStatus, beforeOrder.orderStatus);
+    assert.equal(
+      savedOrder.updatedAt.getTime(),
+      beforeOrder.updatedAt.getTime()
+    );
+  }
+});
+
+test("rejects concurrent cancellation attempts with exactly one success", async () => {
+  const orderId = await insertOrder();
+
+  const results = await Promise.all([
+    cancelOrder(String(orderId), tokens.customerA),
+    cancelOrder(String(orderId), tokens.customerA),
+  ]);
+
+  const statuses = results.map((result) => result.status).sort();
+  assert.deepEqual(statuses, [200, 409]);
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.equal(savedOrder.paymentStatus, "UNPAID");
+
+  const thirdAttempt = await cancelOrder(String(orderId), tokens.customerA);
+  assert.equal(thirdAttempt.status, 409);
+});
