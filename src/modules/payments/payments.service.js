@@ -40,15 +40,38 @@ function resolveOrderId(orderIdInput) {
   return new ObjectId(orderIdInput.trim());
 }
 
-async function reuseExistingOpenSession({ stripe, orderId, existingSessionId }) {
+function isStripeResourceMissingError(error) {
+  return (
+    error?.code === "resource_missing" ||
+    error?.raw?.code === "resource_missing" ||
+    error?.statusCode === 404
+  );
+}
+
+export async function reuseExistingOpenSession({ stripe, orderId, existingSessionId }) {
   if (!existingSessionId) {
     return null;
   }
 
-  try {
-    const existingSession = await stripe.checkout.sessions.retrieve(existingSessionId);
+  let existingSession;
 
-    if (existingSession.status === "open" && existingSession.url) {
+  try {
+    existingSession = await stripe.checkout.sessions.retrieve(existingSessionId);
+  } catch (error) {
+    if (!isStripeResourceMissingError(error)) {
+      throw error;
+    }
+  }
+
+  if (existingSession) {
+    if (existingSession.status === "open") {
+      if (!existingSession.url) {
+        throw createHttpError(
+          502,
+          "Stripe Checkout Session is missing a checkout URL"
+        );
+      }
+
       return {
         sessionId: existingSession.id,
         checkoutUrl: existingSession.url,
@@ -64,13 +87,13 @@ async function reuseExistingOpenSession({ stripe, orderId, existingSessionId }) 
         "Checkout session has already been completed for this order"
       );
     }
-  } catch (error) {
-    if (error?.statusCode) {
-      throw error;
+
+    if (existingSession.status !== "expired") {
+      throw createHttpError(502, "Unexpected Stripe Checkout Session status");
     }
-    // Session expired or not retrievable; mark old pending records expired and create a new one
   }
 
+  // Only a confirmed expired or missing session may be replaced.
   await getPaymentsCollection().updateMany(
     {
       orderId,
@@ -88,7 +111,190 @@ async function reuseExistingOpenSession({ stripe, orderId, existingSessionId }) 
   return null;
 }
 
-export async function createCheckoutSession({ userId: userIdInput, orderId: orderIdInput } = {}) {
+function isStripeIdempotencyInProgressError(error) {
+  const code = error?.code ?? error?.raw?.code;
+  const message = error?.message ?? error?.raw?.message ?? "";
+
+  return (
+    error?.statusCode === 409 ||
+    code === "idempotency_key_in_use" ||
+    /in[- ]progress/i.test(message)
+  );
+}
+
+function isAmbiguousStripeCreationFailure(error) {
+  if (error?.type === "StripeConnectionError" || error?.code === "ETIMEDOUT") {
+    return true;
+  }
+
+  const statusCode = error?.statusCode ?? error?.raw?.statusCode;
+
+  if (typeof statusCode !== "number") {
+    return true;
+  }
+
+  return statusCode >= 500 || statusCode === 408 || statusCode === 409;
+}
+
+function buildCheckoutSessionParams({
+  orderIdString,
+  userIdString,
+  amountCents,
+  clientOrigin,
+}) {
+  return {
+    mode: "payment",
+    allowed_payment_method_types: ["card"],
+    client_reference_id: orderIdString,
+    line_items: [
+      {
+        price_data: {
+          currency: PAYMENT_CURRENCY,
+          unit_amount: amountCents,
+          product_data: {
+            name: `GreenBasket Order #${orderIdString.slice(-6).toUpperCase()}`,
+          },
+        },
+        quantity: 1,
+      },
+    ],
+    metadata: {
+      orderId: orderIdString,
+      userId: userIdString,
+    },
+    success_url: `${clientOrigin}/dashboard/customer/success?session_id={CHECKOUT_SESSION_ID}&orderId=${orderIdString}`,
+    cancel_url: `${clientOrigin}/dashboard/customer/cancel?orderId=${orderIdString}`,
+  };
+}
+
+async function attachSessionToEligibleOrder({
+  ordersCollection,
+  orderId,
+  sessionId,
+}) {
+  const result = await ordersCollection.updateOne(
+    {
+      _id: orderId,
+      paymentStatus: PAYMENT_STATUS.UNPAID,
+      orderStatus: ORDER_STATUS.PENDING,
+    },
+    {
+      $set: {
+        stripeSessionId: sessionId,
+        updatedAt: new Date(),
+      },
+    }
+  );
+
+  if (result.matchedCount > 0) {
+    return { attached: true, currentOrder: null };
+  }
+
+  const currentOrder = await ordersCollection.findOne({ _id: orderId });
+  return { attached: false, currentOrder };
+}
+
+function isOrderAwaitingPayment(order) {
+  return (
+    order?.paymentStatus === PAYMENT_STATUS.UNPAID &&
+    order?.orderStatus === ORDER_STATUS.PENDING
+  );
+}
+
+async function expireCheckoutSessionIfOpen({ stripe, session }) {
+  if (!session?.id || (session.status && session.status !== "open")) {
+    return;
+  }
+
+  if (typeof stripe?.checkout?.sessions?.expire !== "function") {
+    return;
+  }
+
+  try {
+    await stripe.checkout.sessions.expire(session.id);
+  } catch {
+    // Session may already be completed, expired, or otherwise non-expirable.
+  }
+}
+
+async function deletePendingClaimSafely(paymentsCollection, claimId) {
+  try {
+    await paymentsCollection.deleteOne({
+      _id: claimId,
+      status: PAYMENT_SESSION_STATUS.PENDING,
+      stripeSessionId: { $exists: false },
+    });
+  } catch {
+    // Cleanup failures must not replace the original checkout error.
+  }
+}
+
+async function expirePendingClaimsSafely(paymentsCollection, filter) {
+  try {
+    await paymentsCollection.updateMany(filter, {
+      $set: {
+        status: PAYMENT_SESSION_STATUS.EXPIRED,
+        updatedAt: new Date(),
+      },
+    });
+  } catch {
+    // Cleanup failures must not replace the original checkout error.
+  }
+}
+
+async function reuseOpenCheckoutSession({
+  stripe,
+  ordersCollection,
+  paymentsCollection,
+  orderId,
+  existingSessionId,
+}) {
+  const reusableSession = await reuseExistingOpenSession({
+    stripe,
+    orderId,
+    existingSessionId,
+  });
+
+  if (!reusableSession) {
+    return null;
+  }
+
+  const attachment = await attachSessionToEligibleOrder({
+    ordersCollection,
+    orderId,
+    sessionId: reusableSession.sessionId,
+  });
+
+  if (attachment.attached) {
+    return reusableSession;
+  }
+
+  if (isOrderAwaitingPayment(attachment.currentOrder)) {
+    throw createHttpError(
+      409,
+      "Order state changed during checkout; please retry"
+    );
+  }
+
+  await expirePendingClaimsSafely(paymentsCollection, {
+    orderId,
+    stripeSessionId: reusableSession.sessionId,
+    status: PAYMENT_SESSION_STATUS.PENDING,
+  });
+
+  await expireCheckoutSessionIfOpen({
+    stripe,
+    session: { id: reusableSession.sessionId, status: "open" },
+  });
+
+  throw createHttpError(409, "Order is no longer pending payment");
+}
+
+export async function createCheckoutSession({
+  userId: userIdInput,
+  orderId: orderIdInput,
+  stripe: stripeInput,
+} = {}) {
   const userId = resolveUserId(userIdInput);
   const orderId = resolveOrderId(orderIdInput);
 
@@ -117,7 +323,7 @@ export async function createCheckoutSession({ userId: userIdInput, orderId: orde
     throw createHttpError(400, "Invalid order total amount");
   }
 
-  const stripe = getStripeClient();
+  const stripe = stripeInput || getStripeClient();
   const paymentsCollection = getPaymentsCollection();
 
   const existingPendingPayment = await paymentsCollection.findOne(
@@ -128,8 +334,10 @@ export async function createCheckoutSession({ userId: userIdInput, orderId: orde
   const candidateSessionId =
     order.stripeSessionId || existingPendingPayment?.stripeSessionId || null;
 
-  const reusableSession = await reuseExistingOpenSession({
+  const reusableSession = await reuseOpenCheckoutSession({
     stripe,
+    ordersCollection,
+    paymentsCollection,
     orderId,
     existingSessionId: candidateSessionId,
   });
@@ -141,59 +349,131 @@ export async function createCheckoutSession({ userId: userIdInput, orderId: orde
   const clientOrigin = getClientOrigin();
   const orderIdString = String(order._id);
   const userIdString = String(userId);
+  const now = new Date();
 
-  const session = await stripe.checkout.sessions.create({
-    mode: "payment",
-    allowed_payment_method_types: ["card"],
-    client_reference_id: orderIdString,
-    line_items: [
-      {
-        price_data: {
-          currency: PAYMENT_CURRENCY,
-          unit_amount: amountCents,
-          product_data: {
-            name: `GreenBasket Order #${orderIdString.slice(-6).toUpperCase()}`,
-          },
-        },
-        quantity: 1,
-      },
-    ],
-    metadata: {
-      orderId: orderIdString,
-      userId: userIdString,
-    },
-    success_url: `${clientOrigin}/dashboard/customer/success?session_id={CHECKOUT_SESSION_ID}&orderId=${orderIdString}`,
-    cancel_url: `${clientOrigin}/dashboard/customer/cancel?orderId=${orderIdString}`,
-  });
+  let claim;
+
+  try {
+    claim = {
+      _id: new ObjectId(),
+      orderId: order._id,
+      userId,
+      amount: totalAmount,
+      amountCents,
+      currency: PAYMENT_CURRENCY,
+      status: PAYMENT_SESSION_STATUS.PENDING,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await paymentsCollection.insertOne(claim);
+  } catch (error) {
+    if (error?.code !== 11000) {
+      throw error;
+    }
+
+    const existingPendingClaim = await paymentsCollection.findOne(
+      { orderId, status: PAYMENT_SESSION_STATUS.PENDING },
+      { sort: { createdAt: -1 } }
+    );
+
+    if (!existingPendingClaim) {
+      throw createHttpError(
+        409,
+        "Checkout session creation is already in progress; please retry"
+      );
+    }
+
+    if (existingPendingClaim.stripeSessionId) {
+      const existingOpenSession = await reuseOpenCheckoutSession({
+        stripe,
+        ordersCollection,
+        paymentsCollection,
+        orderId,
+        existingSessionId: existingPendingClaim.stripeSessionId,
+      });
+
+      if (existingOpenSession) {
+        return existingOpenSession;
+      }
+
+      throw createHttpError(
+        409,
+        "Checkout session is no longer open; please retry"
+      );
+    }
+
+    claim = existingPendingClaim;
+  }
+
+  let session;
+
+  try {
+    session = await stripe.checkout.sessions.create(
+      buildCheckoutSessionParams({
+        orderIdString,
+        userIdString,
+        amountCents,
+        clientOrigin,
+      }),
+      { idempotencyKey: `checkout-session:${claim._id}` }
+    );
+  } catch (error) {
+    if (isStripeIdempotencyInProgressError(error)) {
+      throw createHttpError(
+        409,
+        "Checkout session creation is already in progress; please retry"
+      );
+    }
+
+    if (!isAmbiguousStripeCreationFailure(error)) {
+      await deletePendingClaimSafely(paymentsCollection, claim._id);
+    }
+
+    throw error;
+  }
 
   if (!session?.id || !session?.url) {
+    await deletePendingClaimSafely(paymentsCollection, claim._id);
+
     throw createHttpError(502, "Failed to create Stripe Checkout Session");
   }
 
-  const now = new Date();
+  const completedAt = new Date();
 
-  await paymentsCollection.insertOne({
-    orderId: order._id,
-    userId,
-    stripeSessionId: session.id,
-    checkoutUrl: session.url,
-    amount: totalAmount,
-    amountCents,
-    currency: PAYMENT_CURRENCY,
-    status: PAYMENT_SESSION_STATUS.PENDING,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await ordersCollection.updateOne(
-    { _id: order._id },
+  await paymentsCollection.updateOne(
+    { _id: claim._id, status: PAYMENT_SESSION_STATUS.PENDING },
     {
       $set: {
         stripeSessionId: session.id,
-        updatedAt: now,
+        checkoutUrl: session.url,
+        updatedAt: completedAt,
       },
     }
   );
+
+  const attachment = await attachSessionToEligibleOrder({
+    ordersCollection,
+    orderId,
+    sessionId: session.id,
+  });
+
+  if (!attachment.attached) {
+    if (isOrderAwaitingPayment(attachment.currentOrder)) {
+      throw createHttpError(
+        409,
+        "Order state changed during checkout; please retry"
+      );
+    }
+
+    await expirePendingClaimsSafely(paymentsCollection, {
+      _id: claim._id,
+      status: PAYMENT_SESSION_STATUS.PENDING,
+    });
+
+    await expireCheckoutSessionIfOpen({ stripe, session });
+
+    throw createHttpError(409, "Order is no longer pending payment");
+  }
 
   return {
     sessionId: session.id,

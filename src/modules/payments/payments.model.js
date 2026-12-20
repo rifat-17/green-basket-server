@@ -1,5 +1,8 @@
 import { db } from "../../config/db.js";
-import { PAYMENTS_COLLECTION } from "./payments.constant.js";
+import {
+  PAYMENTS_COLLECTION,
+  PAYMENT_SESSION_STATUS,
+} from "./payments.constant.js";
 
 /**
  * Payment checkout record shape:
@@ -37,6 +40,14 @@ export async function ensurePaymentIndexes() {
     collection.createIndex(
       { userId: 1, createdAt: -1 },
       { name: "payments_userId_createdAt" }
+    ),
+    collection.createIndex(
+      { orderId: 1 },
+      {
+        name: "payments_orderId_pending_unique",
+        unique: true,
+        partialFilterExpression: { status: PAYMENT_SESSION_STATUS.PENDING },
+      }
     ),
   ]);
 
