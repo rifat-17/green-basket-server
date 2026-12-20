@@ -7,6 +7,7 @@ import orderRoutes from "../modules/orders/orders.routes.js";
 import paymentRoutes from "../modules/payments/payments.routes.js";
 import productRoutes from "../modules/products/products.routes.js";
 import storeRoutes from "../modules/stores/stores.routes.js";
+import userRoutes from "../modules/users/users.routes.js";
 
 const router = Router();
 
@@ -17,8 +18,6 @@ router.use("/orders", orderRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/products", productRoutes);
 router.use("/stores", storeRoutes);
-
-// Feature routes will be mounted here, e.g.:
-// router.use("/users", userRoutes);
+router.use("/users", userRoutes);
 
 export default router;
