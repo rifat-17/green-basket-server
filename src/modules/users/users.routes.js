@@ -32,4 +32,26 @@ router.post(
   uploadMyProfileImageHandler
 );
 
+router.get(
+  "/store-manager/me",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  getMyProfileHandler
+);
+
+router.patch(
+  "/store-manager/me",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  updateMyProfileHandler
+);
+
+router.post(
+  "/store-manager/me/image",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  uploadSingleImage("image"),
+  uploadMyProfileImageHandler
+);
+
 export default router;
