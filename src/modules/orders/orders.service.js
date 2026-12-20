@@ -33,6 +33,18 @@ function getEffectivePrice(product) {
   return price ?? 0;
 }
 
+function resolveOrderId(orderIdInput) {
+  if (orderIdInput instanceof ObjectId) {
+    return orderIdInput;
+  }
+
+  if (typeof orderIdInput !== "string" || !ObjectId.isValid(orderIdInput)) {
+    throw createHttpError(400, "Invalid orderId");
+  }
+
+  return new ObjectId(orderIdInput);
+}
+
 function getDeliveryInfoInput(body) {
   const safeBody =
     body && typeof body === "object" && !Array.isArray(body) ? body : {};
@@ -134,4 +146,39 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
     dbError.statusCode = 500;
     throw dbError;
   }
+}
+
+export async function getCustomerOrderStatus({
+  userId: userIdInput,
+  orderId: orderIdInput,
+} = {}) {
+  const userId = resolveUserId(userIdInput);
+  const orderId = resolveOrderId(orderIdInput);
+
+  const order = await getOrdersCollection().findOne(
+    { _id: orderId, userId },
+    {
+      projection: {
+        _id: 1,
+        paymentStatus: 1,
+        orderStatus: 1,
+        totalAmount: 1,
+        paidAt: 1,
+        createdAt: 1,
+      },
+    }
+  );
+
+  if (!order) {
+    throw createHttpError(404, "Order not found");
+  }
+
+  return {
+    _id: order._id,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+    totalAmount: order.totalAmount,
+    paidAt: order.paidAt ?? null,
+    createdAt: order.createdAt,
+  };
 }
