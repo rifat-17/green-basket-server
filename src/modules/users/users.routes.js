@@ -70,4 +70,18 @@ router.patch(
   updateStoreManagerStatusHandler
 );
 
+router.get(
+  "/admin/me",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  getMyProfileHandler
+);
+
+router.patch(
+  "/admin/me",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  updateMyProfileHandler
+);
+
 export default router;
