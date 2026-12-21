@@ -4,9 +4,19 @@ import {
   authorizeRoles,
   verifyToken,
 } from "../../middlewares/auth.middleware.js";
-import { getStoreManagerOverviewHandler } from "./analytics.controller.js";
+import {
+  getAdminOverviewHandler,
+  getStoreManagerOverviewHandler,
+} from "./analytics.controller.js";
 
 const router = Router();
+
+router.get(
+  "/admin/overview",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  getAdminOverviewHandler
+);
 
 router.get(
   "/store-manager/overview",

@@ -3,8 +3,12 @@ import {
   PAYMENT_STATUS,
 } from "../orders/orders.constant.js";
 import { getOrdersCollection } from "../orders/orders.model.js";
+import { PAYMENT_SESSION_STATUS } from "../payments/payments.constant.js";
+import { getPaymentsCollection } from "../payments/payments.model.js";
 import { getProductsCollection } from "../products/products.model.js";
 import { resolveManagerActiveStore } from "../products/products.service.js";
+import { getStoresCollection } from "../stores/stores.model.js";
+import { getUsersCollection } from "../users/users.model.js";
 import {
   LOW_STOCK_THRESHOLD,
   RECENT_ORDERS_LIMIT,
@@ -357,5 +361,82 @@ export async function getStoreManagerOverview({ managerId } = {}) {
     ...stats,
     stats,
     recentOrders: orderOverview.recentOrders,
+  };
+}
+
+export async function getAdminOverview() {
+  const [userStatsList, totalStores, totalProducts, orderStatsList, paymentStatsList] =
+    await Promise.all([
+      getUsersCollection()
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              totalCustomers: {
+                $sum: { $cond: [{ $eq: ["$role", "CUSTOMER"] }, 1, 0] },
+              },
+              totalStoreManagers: {
+                $sum: { $cond: [{ $eq: ["$role", "STORE_MANAGER"] }, 1, 0] },
+              },
+            },
+          },
+        ])
+        .toArray(),
+      getStoresCollection().countDocuments({}),
+      getProductsCollection().countDocuments({}),
+      getOrdersCollection()
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              totalOrders: { $sum: 1 },
+              pendingOrders: {
+                $sum: {
+                  $cond: [{ $eq: ["$orderStatus", ORDER_STATUS.PENDING] }, 1, 0],
+                },
+              },
+              deliveredOrders: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$orderStatus", ORDER_STATUS.DELIVERED] },
+                    1,
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ])
+        .toArray(),
+      getPaymentsCollection()
+        .aggregate([
+          {
+            $match: {
+              status: PAYMENT_SESSION_STATUS.SUCCEEDED,
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              totalRevenue: { $sum: { $ifNull: ["$amount", 0] } },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+
+  const userStats = userStatsList[0] ?? {};
+  const orderStats = orderStatsList[0] ?? {};
+  const paymentStats = paymentStatsList[0] ?? {};
+
+  return {
+    totalCustomers: userStats.totalCustomers ?? 0,
+    totalStoreManagers: userStats.totalStoreManagers ?? 0,
+    totalStores,
+    totalProducts,
+    totalOrders: orderStats.totalOrders ?? 0,
+    pendingOrders: orderStats.pendingOrders ?? 0,
+    deliveredOrders: orderStats.deliveredOrders ?? 0,
+    totalRevenue: roundCurrency(Number(paymentStats.totalRevenue) || 0),
   };
 }
