@@ -1,5 +1,15 @@
-import { findUserById, updateUserById } from "./users.model.js";
-import { validateProfileUpdate } from "./users.validation.js";
+import { STORE_MANAGER_ROLE } from "./users.constant.js";
+import {
+  findStoreManagers,
+  findUserById,
+  updateStoreManagerStatusById,
+  updateUserById,
+} from "./users.model.js";
+import {
+  validateProfileUpdate,
+  validateStoreManagerId,
+  validateStoreManagerStatusPayload,
+} from "./users.validation.js";
 
 function createHttpError(statusCode, message) {
   const error = new Error(message);
@@ -43,4 +53,40 @@ export async function updateUserProfile(userId, payload) {
   }
 
   return toUserProfile(updatedUser);
+}
+
+export function toStoreManagerSummary(user) {
+  return {
+    id: String(user._id),
+    name: user.name ?? null,
+    email: user.email ?? null,
+    image: user.image ?? null,
+    phone: user.phone ?? null,
+    address: user.address ?? null,
+    role: user.role ?? STORE_MANAGER_ROLE,
+    isActive: typeof user.isActive === "boolean" ? user.isActive : true,
+    createdAt: user.createdAt ?? null,
+    updatedAt: user.updatedAt ?? null,
+  };
+}
+
+export async function listStoreManagers() {
+  const managers = await findStoreManagers();
+  return managers.map(toStoreManagerSummary);
+}
+
+export async function updateStoreManagerStatus(managerIdInput, payload) {
+  const managerId = validateStoreManagerId(managerIdInput);
+  const { isActive } = validateStoreManagerStatusPayload(payload);
+
+  const updatedManager = await updateStoreManagerStatusById(
+    managerId,
+    isActive
+  );
+
+  if (!updatedManager) {
+    throw createHttpError(404, "Store manager not found");
+  }
+
+  return toStoreManagerSummary(updatedManager);
 }

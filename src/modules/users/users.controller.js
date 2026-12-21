@@ -1,5 +1,10 @@
 import { uploadProfileImage } from "../../services/cloudinary.service.js";
-import { getUserProfile, updateUserProfile } from "./users.service.js";
+import {
+  getUserProfile,
+  listStoreManagers,
+  updateStoreManagerStatus,
+  updateUserProfile,
+} from "./users.service.js";
 
 export async function getMyProfileHandler(req, res, next) {
   try {
@@ -40,6 +45,34 @@ export async function uploadMyProfileImageHandler(req, res, next) {
         url: uploadedImage.secure_url,
         publicId: uploadedImage.public_id,
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listStoreManagersHandler(req, res, next) {
+  try {
+    const managers = await listStoreManagers();
+
+    res.status(200).json({
+      success: true,
+      message: "Store managers fetched successfully",
+      data: managers,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateStoreManagerStatusHandler(req, res, next) {
+  try {
+    const manager = await updateStoreManagerStatus(req.params.id, req.body);
+
+    res.status(200).json({
+      success: true,
+      message: "Store manager status updated successfully",
+      data: manager,
     });
   } catch (error) {
     next(error);

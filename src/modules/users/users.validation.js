@@ -1,3 +1,5 @@
+import { ObjectId } from "mongodb";
+
 import {
   MAX_ADDRESS_LENGTH,
   MAX_IMAGE_URL_LENGTH,
@@ -166,4 +168,24 @@ export function validateProfileUpdate(body) {
   }
 
   return updates;
+}
+
+export function validateStoreManagerId(value) {
+  if (typeof value !== "string" || !ObjectId.isValid(value.trim())) {
+    throw createValidationError("Invalid store manager id");
+  }
+
+  return value.trim();
+}
+
+export function validateStoreManagerStatusPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw createValidationError("Status update payload is required");
+  }
+
+  if (!hasOwn(body, "isActive") || typeof body.isActive !== "boolean") {
+    throw createValidationError("isActive must be a boolean");
+  }
+
+  return { isActive: body.isActive };
 }

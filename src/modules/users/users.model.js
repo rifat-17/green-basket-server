@@ -1,7 +1,7 @@
 import { ObjectId } from "mongodb";
 
 import { db } from "../../config/db.js";
-import { USERS_COLLECTION } from "./users.constant.js";
+import { STORE_MANAGER_ROLE, USERS_COLLECTION } from "./users.constant.js";
 
 export function getUsersCollection() {
   return db.collection(USERS_COLLECTION);
@@ -26,6 +26,28 @@ export async function updateUserById(userId, updates) {
   return getUsersCollection().findOneAndUpdate(
     buildUserIdFilter(userId),
     { $set: updates },
+    { returnDocument: "after" }
+  );
+}
+
+export async function findStoreManagers() {
+  return getUsersCollection()
+    .find({ role: STORE_MANAGER_ROLE })
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+}
+
+export async function updateStoreManagerStatusById(managerId, isActive) {
+  return getUsersCollection().findOneAndUpdate(
+    {
+      $and: [buildUserIdFilter(managerId), { role: STORE_MANAGER_ROLE }],
+    },
+    {
+      $set: {
+        isActive,
+        updatedAt: new Date(),
+      },
+    },
     { returnDocument: "after" }
   );
 }

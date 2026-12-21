@@ -4,7 +4,9 @@ import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.j
 import { uploadSingleImage } from "../../middlewares/upload.middleware.js";
 import {
   getMyProfileHandler,
+  listStoreManagersHandler,
   updateMyProfileHandler,
+  updateStoreManagerStatusHandler,
   uploadMyProfileImageHandler,
 } from "./users.controller.js";
 
@@ -52,6 +54,20 @@ router.post(
   authorizeRoles("STORE_MANAGER"),
   uploadSingleImage("image"),
   uploadMyProfileImageHandler
+);
+
+router.get(
+  "/admin/store-managers",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  listStoreManagersHandler
+);
+
+router.patch(
+  "/admin/store-managers/:id/status",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  updateStoreManagerStatusHandler
 );
 
 export default router;
