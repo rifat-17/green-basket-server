@@ -3,6 +3,7 @@ import { Router } from "express";
 import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.js";
 import {
   createCheckoutSessionHandler,
+  getAdminTransactionsHandler,
   verifyCheckoutSessionHandler,
 } from "./payments.controller.js";
 
@@ -20,6 +21,13 @@ router.post(
   verifyToken,
   authorizeRoles("CUSTOMER"),
   verifyCheckoutSessionHandler
+);
+
+router.get(
+  "/admin/transactions",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  getAdminTransactionsHandler
 );
 
 export default router;

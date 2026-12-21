@@ -3,13 +3,23 @@ import { ObjectId } from "mongodb";
 import { getStripeClient } from "../../config/stripe.config.js";
 import { getCartsCollection } from "../carts/carts.model.js";
 import { resolveUserId } from "../carts/carts.service.js";
-import { ORDER_STATUS, PAYMENT_STATUS } from "../orders/orders.constant.js";
+import {
+  ORDERS_COLLECTION,
+  ORDER_STATUS,
+  PAYMENT_STATUS,
+} from "../orders/orders.constant.js";
 import { getOrdersCollection } from "../orders/orders.model.js";
+import { USERS_COLLECTION } from "../users/users.constant.js";
 import {
   PAYMENT_CURRENCY,
   PAYMENT_SESSION_STATUS,
 } from "./payments.constant.js";
 import { getPaymentsCollection } from "./payments.model.js";
+import {
+  validateTransactionStatusFilter,
+  validateTransactionsLimit,
+  validateTransactionsPage,
+} from "./payments.validation.js";
 
 const DEFAULT_CLIENT_URL = "http://localhost:3000";
 
@@ -1087,4 +1097,123 @@ export async function verifyCheckoutSession({
     stripeSessionId,
     false
   );
+}
+
+function formatAdminTransaction(doc) {
+  const customer = doc.customer ?? null;
+  const order = doc.order ?? null;
+  const orderIdString = doc.orderId ? String(doc.orderId) : null;
+  const transactionId =
+    doc.stripePaymentIntentId || doc.stripeSessionId || String(doc._id);
+
+  return {
+    id: String(doc._id),
+    transactionId,
+    stripeSessionId: doc.stripeSessionId ?? null,
+    stripePaymentIntentId: doc.stripePaymentIntentId ?? null,
+    orderId: orderIdString,
+    orderNumber: order?._id ? String(order._id) : orderIdString,
+    orderStatus: order?.orderStatus ?? null,
+    customerId: doc.userId ? String(doc.userId) : null,
+    customerName:
+      customer?.name ?? order?.deliveryInfo?.customerName ?? null,
+    customerEmail: customer?.email ?? null,
+    amount: typeof doc.amount === "number" ? doc.amount : 0,
+    currency: doc.currency ?? PAYMENT_CURRENCY,
+    paymentStatus: doc.status,
+    status: doc.status,
+    paidAt: doc.paidAt ?? null,
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+}
+
+export async function getAdminTransactions({ status, page, limit } = {}) {
+  const normalizedStatus = validateTransactionStatusFilter(status);
+  const currentPage = validateTransactionsPage(page);
+  const pageLimit = validateTransactionsLimit(limit);
+  const skip = (currentPage - 1) * pageLimit;
+
+  const matchStage = normalizedStatus ? { status: normalizedStatus } : {};
+
+  const [result] = await getPaymentsCollection()
+    .aggregate([
+      { $match: matchStage },
+      { $sort: { createdAt: -1, _id: -1 } },
+      {
+        $facet: {
+          metadata: [{ $count: "total" }],
+          items: [
+            { $skip: skip },
+            { $limit: pageLimit },
+            {
+              $lookup: {
+                from: USERS_COLLECTION,
+                let: { paymentUserId: "$userId" },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $or: [
+                          { $eq: ["$_id", "$$paymentUserId"] },
+                          {
+                            $eq: [
+                              { $toString: "$_id" },
+                              { $toString: "$$paymentUserId" },
+                            ],
+                          },
+                        ],
+                      },
+                    },
+                  },
+                  { $project: { _id: 1, name: 1, email: 1 } },
+                ],
+                as: "customer",
+              },
+            },
+            {
+              $lookup: {
+                from: ORDERS_COLLECTION,
+                localField: "orderId",
+                foreignField: "_id",
+                pipeline: [
+                  {
+                    $project: {
+                      _id: 1,
+                      orderStatus: 1,
+                      paymentStatus: 1,
+                      "deliveryInfo.customerName": 1,
+                    },
+                  },
+                ],
+                as: "order",
+              },
+            },
+            {
+              $addFields: {
+                customer: { $arrayElemAt: ["$customer", 0] },
+                order: { $arrayElemAt: ["$order", 0] },
+              },
+            },
+          ],
+        },
+      },
+    ])
+    .toArray();
+
+  const total = result?.metadata?.[0]?.total ?? 0;
+  const totalPages = Math.ceil(total / pageLimit);
+  const transactions = (result?.items ?? []).map(formatAdminTransaction);
+
+  return {
+    transactions,
+    pagination: {
+      page: currentPage,
+      limit: pageLimit,
+      total,
+      totalPages,
+      hasNextPage: currentPage < totalPages,
+      hasPreviousPage: currentPage > 1,
+    },
+  };
 }
