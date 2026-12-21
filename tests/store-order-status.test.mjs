@@ -836,3 +836,55 @@ test("prevents concurrent manager cancellations from overwriting each other", as
   assert.equal(saved.paymentStatus, "PAID");
   assert.equal(saved.statusVersion, 1);
 });
+
+test("rejects manager cancellation of unpaid orders for single-store and mixed-store orders", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+
+  const singleStoreOrder = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "PENDING",
+    paymentStatus: "UNPAID",
+  });
+  const singleResult = await updateOrderStatus(
+    String(singleStoreOrder._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+  assert.equal(singleResult.status, 409);
+  assert.equal(singleResult.payload.success, false);
+  assert.match(singleResult.payload.message, /unpaid/i);
+
+  const savedSingle = await getOrderFromDb(singleStoreOrder._id);
+  assert.equal(savedSingle.orderStatus, "PENDING");
+  assert.equal(savedSingle.paymentStatus, "UNPAID");
+  assert.equal(savedSingle.storeStatuses, undefined);
+
+  const mixedStoreOrder = await insertOrder({
+    items: [itemA1(), itemB1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+    storeStatuses: {
+      [storeAKey]: "CONFIRMED",
+      [storeBKey]: "CONFIRMED",
+    },
+    statusVersion: 3,
+  });
+  const mixedResult = await updateOrderStatus(
+    String(mixedStoreOrder._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+  assert.equal(mixedResult.status, 409);
+  assert.equal(mixedResult.payload.success, false);
+  assert.match(mixedResult.payload.message, /unpaid/i);
+
+  const savedMixed = await getOrderFromDb(mixedStoreOrder._id);
+  assert.equal(savedMixed.orderStatus, "CONFIRMED");
+  assert.equal(savedMixed.paymentStatus, "UNPAID");
+  assert.deepEqual(savedMixed.storeStatuses, {
+    [storeAKey]: "CONFIRMED",
+    [storeBKey]: "CONFIRMED",
+  });
+  assert.equal(savedMixed.statusVersion, 3);
+});

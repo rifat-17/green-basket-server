@@ -715,3 +715,130 @@ test("cart cleanup failure does not fail verification, retries on next verify, a
   const cartAfterThird = await db.collection("carts").findOne({ userId });
   assert.equal(cartAfterThird.items.length, 3);
 });
+
+test("rejects verification for orders with any cancelled store status without marking paid", async () => {
+  const storeA = new ObjectId();
+  const storeB = new ObjectId();
+  const cases = [
+    {
+      label: "partially cancelled mixed-store order",
+      orderStatus: "PENDING",
+      paymentStatus: "UNPAID",
+      storeStatuses: {
+        [String(storeA)]: "CANCELLED",
+        [String(storeB)]: "PENDING",
+      },
+    },
+    {
+      label: "fully cancelled order with stale paid session",
+      orderStatus: "CANCELLED",
+      paymentStatus: "UNPAID",
+      storeStatuses: {
+        [String(storeA)]: "CANCELLED",
+        [String(storeB)]: "CANCELLED",
+      },
+    },
+    {
+      label: "already paid order with a cancelled store",
+      orderStatus: "CONFIRMED",
+      paymentStatus: "PAID",
+      storeStatuses: {
+        [String(storeA)]: "CANCELLED",
+        [String(storeB)]: "CONFIRMED",
+      },
+      paidAt: new Date(),
+    },
+  ];
+
+  for (const testCase of cases) {
+    const userId = new ObjectId();
+    const purchasedProductId = new ObjectId();
+    const { orderId, sessionId } = await seedOrderAndPayment({
+      userId,
+      totalAmount: 42.5,
+      items: [
+        {
+          productId: purchasedProductId,
+          name: "Organic Apples",
+          price: 21.25,
+          quantity: 2,
+          subtotal: 42.5,
+        },
+      ],
+      orderStatus: testCase.orderStatus,
+      paymentStatus: testCase.paymentStatus,
+    });
+
+    await db.collection("orders").updateOne(
+      { _id: orderId },
+      {
+        $set: {
+          storeStatuses: testCase.storeStatuses,
+          ...(testCase.paidAt ? { paidAt: testCase.paidAt } : {}),
+        },
+      }
+    );
+    await seedCart(userId, [
+      { productId: purchasedProductId, quantity: 2 },
+    ]);
+
+    const stripe = makeStripe({
+      retrieve: async () => ({
+        id: sessionId,
+        status: "complete",
+        payment_status: "paid",
+        currency: "usd",
+        amount_total: 4250,
+        client_reference_id: String(orderId),
+        payment_intent: "pi_test_cancelled_store",
+        metadata: {
+          orderId: String(orderId),
+          userId: String(userId),
+        },
+      }),
+    });
+
+    await assert.rejects(
+      () =>
+        verifyCheckoutSession({
+          userId: String(userId),
+          orderId: String(orderId),
+          sessionId,
+          stripe,
+        }),
+      (error) => {
+        assert.equal(error?.statusCode, 409, testCase.label);
+        assert.match(error?.message, /cancelled/i, testCase.label);
+        return true;
+      }
+    );
+
+    const orderAfter = await db
+      .collection("orders")
+      .findOne({ _id: orderId });
+    assert.equal(orderAfter?.orderStatus, testCase.orderStatus, testCase.label);
+    assert.equal(
+      orderAfter?.paymentStatus,
+      testCase.paymentStatus,
+      testCase.label
+    );
+    assert.deepEqual(
+      orderAfter?.storeStatuses,
+      testCase.storeStatuses,
+      testCase.label
+    );
+
+    const paymentAfter = await db
+      .collection("payments")
+      .findOne({ orderId });
+    assert.equal(paymentAfter?.status, "PENDING", testCase.label);
+    assert.equal(
+      paymentAfter?.stripePaymentIntentId,
+      undefined,
+      testCase.label
+    );
+
+    const cartAfter = await db.collection("carts").findOne({ userId });
+    assert.equal(cartAfter?.items?.length, 1, testCase.label);
+  }
+});

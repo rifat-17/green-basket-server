@@ -502,3 +502,166 @@ test("rejects order creation when product storeId is missing or invalid", async 
   });
   assert.equal(createResult.status, 409);
 });
+
+test("does not reuse cancelled unpaid orders when creating an order from the cart", async () => {
+  const productId = new ObjectId();
+  const storeId = new ObjectId();
+  const otherStoreId = new ObjectId();
+  createdProductIds.push(productId);
+  const customerObjectId = new ObjectId(users.customerA);
+
+  await db.collection("products").insertOne({
+    _id: productId,
+    name: "Organic Yogurt",
+    storeId,
+    storeName: "Dairy Delight",
+    price: 5,
+    stockQuantity: 10,
+    availability: true,
+  });
+
+  const now = new Date();
+  const cartItems = [{ productId, quantity: 2 }];
+  await db.collection("carts").deleteMany({ userId: customerObjectId });
+  await db.collection("carts").insertOne({
+    userId: customerObjectId,
+    items: cartItems,
+    createdAt: now,
+    updatedAt: now,
+  });
+  createdCartUserIds.push(customerObjectId);
+
+  const orderItems = [
+    {
+      productId,
+      name: "Organic Yogurt",
+      storeId,
+      storeName: "Dairy Delight",
+      price: 5,
+      quantity: 2,
+      subtotal: 10,
+    },
+  ];
+
+  const reusableCandidates = [
+    {
+      orderStatus: "PENDING",
+      paymentStatus: "UNPAID",
+      storeStatuses: {
+        [String(storeId)]: "CANCELLED",
+        [String(otherStoreId)]: "PENDING",
+      },
+    },
+    {
+      orderStatus: "CANCELLED",
+      paymentStatus: "UNPAID",
+      storeStatuses: { [String(storeId)]: "CANCELLED" },
+    },
+  ];
+
+  const insertedOrderIds = [];
+
+  for (const overrides of reusableCandidates) {
+    const inserted = await db.collection("orders").insertOne(
+      buildOrder({
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        items: orderItems,
+        totalAmount: 10,
+        ...overrides,
+      })
+    );
+    insertedOrderIds.push(inserted.insertedId);
+    createdOrderIds.push(inserted.insertedId);
+  }
+
+  const createResult = await createOrderViaApi(tokens.customerA, {
+    deliveryInfo: {
+      customerName: "Customer A",
+      contactNumber: "555-0101",
+      address: "123 Pine St",
+    },
+  });
+
+  assert.equal(createResult.status, 201);
+  const newOrderId = createResult.payload.data._id;
+  createdOrderIds.push(new ObjectId(newOrderId));
+
+  for (const insertedOrderId of insertedOrderIds) {
+    assert.notEqual(newOrderId, String(insertedOrderId));
+  }
+
+  for (const overrides of reusableCandidates) {
+    const saved = await db.collection("orders").findOne({
+      _id: insertedOrderIds[reusableCandidates.indexOf(overrides)],
+    });
+    assert.equal(saved.orderStatus, overrides.orderStatus);
+    assert.deepEqual(saved.storeStatuses, overrides.storeStatuses);
+  }
+});
+
+test("still reuses a cancellable pending unpaid order with no cancelled store status", async () => {
+  const productId = new ObjectId();
+  const storeId = new ObjectId();
+  createdProductIds.push(productId);
+  const customerObjectId = new ObjectId(users.customerA);
+
+  await db.collection("products").insertOne({
+    _id: productId,
+    name: "Fresh Spinach",
+    storeId,
+    storeName: "Green Valley Market",
+    price: 3,
+    stockQuantity: 10,
+    availability: true,
+  });
+
+  const now = new Date();
+  await db.collection("carts").deleteMany({ userId: customerObjectId });
+  await db.collection("carts").insertOne({
+    userId: customerObjectId,
+    items: [{ productId, quantity: 2 }],
+    createdAt: now,
+    updatedAt: now,
+  });
+  createdCartUserIds.push(customerObjectId);
+
+  const inserted = await db.collection("orders").insertOne(
+    buildOrder({
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      items: [
+        {
+          productId,
+          name: "Fresh Spinach",
+          storeId,
+          storeName: "Green Valley Market",
+          price: 3,
+          quantity: 2,
+          subtotal: 6,
+        },
+      ],
+      totalAmount: 6,
+      orderStatus: "PENDING",
+      paymentStatus: "UNPAID",
+      storeStatuses: { [String(storeId)]: "PENDING" },
+    })
+  );
+  createdOrderIds.push(inserted.insertedId);
+
+  const createResult = await createOrderViaApi(tokens.customerA, {
+    deliveryInfo: {
+      customerName: "Updated Customer",
+      contactNumber: "555-0199",
+      address: "456 Oak St",
+    },
+  });
+
+  assert.equal(createResult.status, 201);
+  assert.equal(createResult.payload.data._id, String(inserted.insertedId));
+  assert.deepEqual(createResult.payload.data.deliveryInfo, {
+    customerName: "Updated Customer",
+    contactNumber: "555-0199",
+    address: "456 Oak St",
+  });
+});

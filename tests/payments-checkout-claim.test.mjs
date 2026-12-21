@@ -1033,3 +1033,70 @@ test("removes the claim after a definitive Stripe creation failure and allows a 
   const order = await db.collection("orders").findOne({ _id: orderId });
   assert.equal(order?.stripeSessionId, sessionId);
 });
+
+test("rejects checkout sessions for orders with any cancelled store status", async () => {
+  const storeA = new ObjectId();
+  const storeB = new ObjectId();
+  const cases = [
+    {
+      label: "partially cancelled mixed-store order",
+      storeStatuses: {
+        [String(storeA)]: "CANCELLED",
+        [String(storeB)]: "PENDING",
+      },
+    },
+    {
+      label: "cancelled single-store order",
+      storeStatuses: { [String(storeA)]: "CANCELLED" },
+    },
+    {
+      label: "legacy unresolved store status cancelled",
+      storeStatuses: {
+        [String(storeA)]: "PENDING",
+        __unresolved__: "CANCELLED",
+      },
+    },
+  ];
+
+  for (const { label, storeStatuses } of cases) {
+    const { orderId, userId } = await seedOrder(42.5);
+    await db
+      .collection("orders")
+      .updateOne({ _id: orderId }, { $set: { storeStatuses } });
+
+    let createCalls = 0;
+    const stripe = makeStripe({
+      create: async () => {
+        createCalls += 1;
+        throw new Error(`Stripe create should not be called: ${label}`);
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        createCheckoutSession({
+          userId,
+          orderId: String(orderId),
+          stripe,
+        }),
+      (error) => {
+        assert.equal(error?.statusCode, 409, label);
+        assert.match(error?.message, /cancelled/i, label);
+        return true;
+      }
+    );
+
+    assert.equal(createCalls, 0, label);
+    assert.equal(
+      await db.collection("payments").countDocuments({ orderId }),
+      0,
+      label
+    );
+
+    const order = await db.collection("orders").findOne({ _id: orderId });
+    assert.equal(order?.paymentStatus, "UNPAID", label);
+    assert.equal(order?.orderStatus, "PENDING", label);
+    assert.equal(order?.stripeSessionId, undefined, label);
+    assert.deepEqual(order?.storeStatuses, storeStatuses, label);
+  }
+});

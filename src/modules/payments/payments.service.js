@@ -206,6 +206,22 @@ function isOrderAwaitingPayment(order) {
   );
 }
 
+function hasCancelledStoreStatus(order) {
+  const storeStatuses = order?.storeStatuses;
+
+  if (
+    !storeStatuses ||
+    typeof storeStatuses !== "object" ||
+    Array.isArray(storeStatuses)
+  ) {
+    return false;
+  }
+
+  return Object.values(storeStatuses).some(
+    (status) => status === ORDER_STATUS.CANCELLED
+  );
+}
+
 async function expireCheckoutSessionIfOpen({ stripe, session }) {
   if (!session?.id || (session.status && session.status !== "open")) {
     return;
@@ -244,6 +260,91 @@ async function expirePendingClaimsSafely(paymentsCollection, filter) {
     });
   } catch {
     // Cleanup failures must not replace the original checkout error.
+  }
+}
+
+async function expireOpenCheckoutSessionSafely({ stripe, sessionId }) {
+  try {
+    if (!stripe?.checkout?.sessions) {
+      return;
+    }
+
+    let session = { id: sessionId, status: "open" };
+
+    if (typeof stripe.checkout.sessions.retrieve === "function") {
+      session = await stripe.checkout.sessions.retrieve(sessionId);
+    }
+
+    if (!session || session.status !== "open") {
+      return;
+    }
+
+    await expireCheckoutSessionIfOpen({ stripe, session });
+  } catch {
+    // Best-effort expiration must not affect the triggering operation.
+  }
+}
+
+export async function expireOrderPaymentsAfterCancellation({
+  orderId,
+  order,
+  stripe: stripeInput,
+} = {}) {
+  try {
+    const paymentsCollection = getPaymentsCollection();
+    let pendingClaims = [];
+
+    try {
+      pendingClaims = await paymentsCollection
+        .find(
+          { orderId, status: PAYMENT_SESSION_STATUS.PENDING },
+          { projection: { stripeSessionId: 1 } }
+        )
+        .toArray();
+    } catch {
+      pendingClaims = [];
+    }
+
+    const sessionIds = new Set();
+
+    if (
+      typeof order?.stripeSessionId === "string" &&
+      order.stripeSessionId.trim()
+    ) {
+      sessionIds.add(order.stripeSessionId.trim());
+    }
+
+    for (const claim of pendingClaims) {
+      if (
+        typeof claim?.stripeSessionId === "string" &&
+        claim.stripeSessionId.trim()
+      ) {
+        sessionIds.add(claim.stripeSessionId.trim());
+      }
+    }
+
+    await expirePendingClaimsSafely(paymentsCollection, {
+      orderId,
+      status: PAYMENT_SESSION_STATUS.PENDING,
+    });
+
+    if (sessionIds.size === 0) {
+      return;
+    }
+
+    let stripe;
+
+    try {
+      stripe = stripeInput || getStripeClient();
+    } catch {
+      return;
+    }
+
+    for (const sessionId of sessionIds) {
+      await expireOpenCheckoutSessionSafely({ stripe, sessionId });
+    }
+  } catch {
+    // Cancellation stays successful even when payment cleanup fails.
   }
 }
 
@@ -312,6 +413,13 @@ export async function createCheckoutSession({
 
   if (String(order.userId) !== String(userId)) {
     throw createHttpError(403, "You do not have permission to pay for this order");
+  }
+
+  if (hasCancelledStoreStatus(order)) {
+    throw createHttpError(
+      409,
+      "Order contains cancelled items and can no longer be paid"
+    );
   }
 
   if (
@@ -644,6 +752,13 @@ export async function verifyCheckoutSession({
     throw createHttpError(
       403,
       "You do not have permission to verify this order"
+    );
+  }
+
+  if (hasCancelledStoreStatus(order)) {
+    throw createHttpError(
+      409,
+      "Order contains cancelled items and can no longer be paid"
     );
   }
 

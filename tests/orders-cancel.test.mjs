@@ -7,6 +7,7 @@ import { ObjectId } from "mongodb";
 
 import app from "../src/app.js";
 import { client, connectToMongoDB, db } from "../src/config/db.js";
+import { cancelCustomerOrder } from "../src/modules/orders/orders.service.js";
 
 const ISSUER = "http://orders-cancel-test.local";
 const AUDIENCE = "orders-cancel-test.local";
@@ -149,6 +150,9 @@ before(async () => {
 
 after(async () => {
   if (createdOrderIds.length > 0) {
+    await db
+      .collection("payments")
+      .deleteMany({ orderId: { $in: createdOrderIds } });
     await db
       .collection("orders")
       .deleteMany({ _id: { $in: createdOrderIds } });
@@ -401,4 +405,169 @@ test("cancels a partially progressed mixed-store order including __unresolved__"
     [String(storeBId)]: "CANCELLED",
     __unresolved__: "CANCELLED",
   });
+});
+
+test("expires the open Stripe session and pending payment claims when cancelling an unpaid order", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const sessionId = `cs_test_cancel_${new ObjectId()}`;
+  const checkoutUrl = `https://checkout.stripe.com/c/pay/${sessionId}`;
+  const orderId = await insertOrder({
+    storeStatuses: {
+      [String(storeAId)]: "PENDING",
+      [String(storeBId)]: "PENDING",
+    },
+    stripeSessionId: sessionId,
+  });
+  const now = new Date();
+  const pendingClaim = await db.collection("payments").insertOne({
+    orderId,
+    userId: new ObjectId(users.customerA),
+    stripeSessionId: sessionId,
+    checkoutUrl,
+    amount: 10,
+    amountCents: 1000,
+    currency: "usd",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const retrieved = [];
+  const expired = [];
+  const stripe = {
+    checkout: {
+      sessions: {
+        retrieve: async (id) => {
+          retrieved.push(id);
+          return { id, status: "open", url: checkoutUrl };
+        },
+        expire: async (id) => {
+          expired.push(id);
+          return { id, status: "expired" };
+        },
+      },
+    },
+  };
+
+  const result = await cancelCustomerOrder({
+    userId: users.customerA,
+    orderId: String(orderId),
+    stripe,
+  });
+
+  assert.equal(result.orderStatus, "CANCELLED");
+  assert.equal(result.paymentStatus, "UNPAID");
+  assert.deepEqual(retrieved, [sessionId]);
+  assert.deepEqual(expired, [sessionId]);
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.equal(savedOrder.paymentStatus, "UNPAID");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [String(storeAId)]: "CANCELLED",
+    [String(storeBId)]: "CANCELLED",
+  });
+
+  const savedPayment = await db
+    .collection("payments")
+    .findOne({ _id: pendingClaim.insertedId });
+  assert.equal(savedPayment.status, "EXPIRED");
+  assert.ok(savedPayment.updatedAt.getTime() >= now.getTime());
+});
+
+test("cancellation succeeds and expires pending claims when Stripe expiration fails", async () => {
+  const sessionId = `cs_test_cancel_fail_${new ObjectId()}`;
+  const orderId = await insertOrder({ stripeSessionId: sessionId });
+  const now = new Date();
+  const pendingClaim = await db.collection("payments").insertOne({
+    orderId,
+    userId: new ObjectId(users.customerA),
+    stripeSessionId: sessionId,
+    amount: 10,
+    amountCents: 1000,
+    currency: "usd",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  let expireAttempts = 0;
+  const stripe = {
+    checkout: {
+      sessions: {
+        retrieve: async (id) => ({ id, status: "open" }),
+        expire: async () => {
+          expireAttempts += 1;
+          throw Object.assign(new Error("Stripe unavailable"), {
+            statusCode: 503,
+          });
+        },
+      },
+    },
+  };
+
+  const result = await cancelCustomerOrder({
+    userId: users.customerA,
+    orderId: String(orderId),
+    stripe,
+  });
+
+  assert.equal(result.orderStatus, "CANCELLED");
+  assert.equal(result.paymentStatus, "UNPAID");
+  assert.equal(expireAttempts, 1);
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.equal(savedOrder.paymentStatus, "UNPAID");
+
+  const savedPayment = await db
+    .collection("payments")
+    .findOne({ _id: pendingClaim.insertedId });
+  assert.equal(savedPayment.status, "EXPIRED");
+});
+
+test("does not expire a non-open Stripe session when cancelling an unpaid order", async () => {
+  const sessionId = `cs_test_cancel_closed_${new ObjectId()}`;
+  const orderId = await insertOrder({ stripeSessionId: sessionId });
+  const now = new Date();
+  const pendingClaim = await db.collection("payments").insertOne({
+    orderId,
+    userId: new ObjectId(users.customerA),
+    stripeSessionId: sessionId,
+    amount: 10,
+    amountCents: 1000,
+    currency: "usd",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  let expireAttempts = 0;
+  const stripe = {
+    checkout: {
+      sessions: {
+        retrieve: async (id) => ({ id, status: "expired" }),
+        expire: async () => {
+          expireAttempts += 1;
+          throw new Error("expire should not be called");
+        },
+      },
+    },
+  };
+
+  const result = await cancelCustomerOrder({
+    userId: users.customerA,
+    orderId: String(orderId),
+    stripe,
+  });
+
+  assert.equal(result.orderStatus, "CANCELLED");
+  assert.equal(result.paymentStatus, "UNPAID");
+  assert.equal(expireAttempts, 0);
+
+  const savedPayment = await db
+    .collection("payments")
+    .findOne({ _id: pendingClaim.insertedId });
+  assert.equal(savedPayment.status, "EXPIRED");
 });

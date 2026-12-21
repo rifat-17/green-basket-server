@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 import { getCartsCollection } from "../carts/carts.model.js";
 import { resolveUserId } from "../carts/carts.service.js";
 import { getProductsCollection } from "../products/products.model.js";
+import { expireOrderPaymentsAfterCancellation } from "../payments/payments.service.js";
 import { resolveManagerActiveStore } from "../products/products.service.js";
 import {
   validatePaginationLimit,
@@ -162,6 +163,31 @@ function toOrderResponse(order) {
   return response;
 }
 
+function buildNoCancelledStoreStatusesFilter() {
+  return {
+    $expr: {
+      $not: [
+        {
+          $in: [
+            ORDER_STATUS.CANCELLED,
+            {
+              $map: {
+                input: {
+                  $objectToArray: {
+                    $ifNull: ["$storeStatuses", { $literal: {} }],
+                  },
+                },
+                as: "storeStatus",
+                in: "$$storeStatus.v",
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 async function findReusablePendingOrder(ordersCollection, userId, items) {
   const pendingOrders = await ordersCollection
     .find(
@@ -169,6 +195,7 @@ async function findReusablePendingOrder(ordersCollection, userId, items) {
         userId,
         orderStatus: ORDER_STATUS.PENDING,
         paymentStatus: PAYMENT_STATUS.UNPAID,
+        ...buildNoCancelledStoreStatusesFilter(),
       },
       { projection: { _id: 1, items: 1 } }
     )
@@ -196,6 +223,7 @@ async function reusePendingOrder({
       userId,
       orderStatus: ORDER_STATUS.PENDING,
       paymentStatus: PAYMENT_STATUS.UNPAID,
+      ...buildNoCancelledStoreStatusesFilter(),
     },
     {
       $set: {
@@ -741,6 +769,16 @@ export async function updateStoreOrderStatus({
     );
   }
 
+  if (
+    targetStatus === ORDER_STATUS.CANCELLED &&
+    order.paymentStatus !== PAYMENT_STATUS.PAID
+  ) {
+    throw createHttpError(
+      409,
+      "Unpaid orders cannot be cancelled by store managers"
+    );
+  }
+
   const existingStoreStatuses =
     order.storeStatuses &&
     typeof order.storeStatuses === "object" &&
@@ -842,6 +880,7 @@ export async function updateStoreOrderStatus({
 export async function cancelCustomerOrder({
   userId: userIdInput,
   orderId: orderIdInput,
+  stripe: stripeInput,
 } = {}) {
   const userId = resolveUserId(userIdInput);
   const orderId = resolveOrderId(orderIdInput);
@@ -903,6 +942,12 @@ export async function cancelCustomerOrder({
       "Order state changed and can no longer be cancelled"
     );
   }
+
+  await expireOrderPaymentsAfterCancellation({
+    orderId,
+    order: updatedOrder,
+    stripe: stripeInput,
+  });
 
   return {
     _id: updatedOrder._id,
