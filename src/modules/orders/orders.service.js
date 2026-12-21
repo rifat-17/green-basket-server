@@ -762,6 +762,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
         projection: {
           _id: 1,
           createdAt: 1,
+          paidAt: 1,
           deliveryInfo: 1,
           items: 1,
           paymentStatus: 1,
@@ -826,13 +827,32 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
           ? storeStatuses[storeIdString]
           : order.orderStatus ?? null;
 
+    const customerName =
+      typeof order.deliveryInfo?.customerName === "string" &&
+      order.deliveryInfo.customerName.trim()
+        ? order.deliveryInfo.customerName.trim()
+        : null;
+    const contactNumber =
+      typeof order.deliveryInfo?.contactNumber === "string" &&
+      order.deliveryInfo.contactNumber.trim()
+        ? order.deliveryInfo.contactNumber.trim()
+        : null;
+    const address =
+      typeof order.deliveryInfo?.address === "string" &&
+      order.deliveryInfo.address.trim()
+        ? order.deliveryInfo.address.trim()
+        : null;
+
     storeOrders.push({
       _id: order._id,
-      customerName:
-        typeof order.deliveryInfo?.customerName === "string"
-          ? order.deliveryInfo.customerName
-          : null,
+      customerName,
+      deliveryInfo: {
+        customerName,
+        contactNumber,
+        address,
+      },
       createdAt: order.createdAt ?? null,
+      paidAt: order.paidAt ?? null,
       items,
       storeSubtotal: roundCurrency(storeSubtotal),
       paymentStatus: order.paymentStatus ?? null,

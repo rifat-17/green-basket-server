@@ -551,3 +551,83 @@ test("shows CANCELLED after customer cancellation and ignores stale storeStatuse
     assert.equal(order.orderStatus, "CANCELLED");
   }
 });
+
+test("returns deliveryInfo and paidAt for store orders and handles missing legacy fields", async () => {
+  const paidAt = new Date("2026-03-06T12:30:00.000Z");
+  const paidOrderDoc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-06T12:00:00.000Z"),
+    paidAt,
+    paymentStatus: "PAID",
+    orderStatus: "CONFIRMED",
+    totalAmount: 4,
+    deliveryInfo: {
+      customerName: "  Alice Green  ",
+      contactNumber: " 01712345678 ",
+      address: " 12 Orchard Lane ",
+    },
+    items: [
+      {
+        productId: products.A1._id,
+        name: "Organic Apples",
+        storeId: stores.STORE_A._id,
+        storeName: stores.STORE_A.name,
+        price: 2,
+        quantity: 2,
+        subtotal: 4,
+      },
+    ],
+  });
+
+  const legacyOrderDoc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-06T11:00:00.000Z"),
+    totalAmount: 2,
+    deliveryInfo: {
+      customerName: "Legacy Customer",
+    },
+    items: [
+      {
+        productId: products.A1._id,
+        name: "Organic Apples",
+        storeId: stores.STORE_A._id,
+        storeName: stores.STORE_A.name,
+        price: 2,
+        quantity: 1,
+        subtotal: 2,
+      },
+    ],
+  });
+
+  const [paidInsert, legacyInsert] = await Promise.all([
+    db.collection("orders").insertOne(paidOrderDoc),
+    db.collection("orders").insertOne(legacyOrderDoc),
+  ]);
+  createdOrderIds.push(paidInsert.insertedId, legacyInsert.insertedId);
+
+  const { status, payload } = await getStoreOrders(tokens.MANAGER_A, "?limit=20");
+  assert.equal(status, 200);
+
+  const paidOrder = payload.data.orders.find(
+    (entry) => entry._id === String(paidInsert.insertedId)
+  );
+  assert.ok(paidOrder);
+  assert.equal(paidOrder.customerName, "Alice Green");
+  assert.deepEqual(paidOrder.deliveryInfo, {
+    customerName: "Alice Green",
+    contactNumber: "01712345678",
+    address: "12 Orchard Lane",
+  });
+  assert.equal(paidOrder.paidAt, paidAt.toISOString());
+
+  const legacyOrder = payload.data.orders.find(
+    (entry) => entry._id === String(legacyInsert.insertedId)
+  );
+  assert.ok(legacyOrder);
+  assert.deepEqual(legacyOrder.deliveryInfo, {
+    customerName: "Legacy Customer",
+    contactNumber: null,
+    address: null,
+  });
+  assert.equal(legacyOrder.paidAt, null);
+});
