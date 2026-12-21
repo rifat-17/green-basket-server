@@ -276,11 +276,12 @@ test("returns the expected response fields", async () => {
   const createdAt = new Date("2026-12-20T10:00:00.000Z");
   const paidAt = new Date("2026-12-20T10:01:00.000Z");
   const productId = new ObjectId();
+  const storeId = new ObjectId();
   createdProductIds.push(productId);
   await db.collection("products").insertOne({
     _id: productId,
     name: "Bananas",
-    storeId: new ObjectId(),
+    storeId,
     storeName: "Fresh Farm Store",
     price: 2,
     stockQuantity: 10,
@@ -332,6 +333,7 @@ test("returns the expected response fields", async () => {
     "orderStatus",
     "paidAt",
     "paymentStatus",
+    "storeStatuses",
     "totalAmount",
   ]);
   assert.equal(order._id, String(insertResult.insertedId));
@@ -350,14 +352,25 @@ test("returns the expected response fields", async () => {
     "name",
     "price",
     "quantity",
+    "storeId",
     "storeName",
+    "storeStatus",
     "subtotal",
   ]);
   assert.equal(order.items[0].name, "Bananas");
   assert.equal(order.items[0].price, 2.5);
   assert.equal(order.items[0].quantity, 3);
   assert.equal(order.items[0].subtotal, 7.5);
+  assert.equal(String(order.items[0].storeId), String(storeId));
   assert.equal(order.items[0].storeName, "Fresh Farm Store");
+  assert.equal(order.items[0].storeStatus, "CONFIRMED");
+  assert.deepEqual(order.storeStatuses, [
+    {
+      storeId: String(storeId),
+      storeName: "Fresh Farm Store",
+      status: "CONFIRMED",
+    },
+  ]);
   assert.equal(JSON.stringify(order).includes("cs_test_secret"), false);
   assert.equal(JSON.stringify(order).includes("pi_test_secret"), false);
 });
@@ -365,12 +378,13 @@ test("returns the expected response fields", async () => {
 test("enriches older order items without storeName from products and keeps snapshot values", async () => {
   const existingProductId = new ObjectId();
   const missingProductId = new ObjectId();
+  const existingStoreId = new ObjectId();
   createdProductIds.push(existingProductId);
 
   await db.collection("products").insertOne({
     _id: existingProductId,
     name: "Carrots",
-    storeId: new ObjectId(),
+    storeId: existingStoreId,
     storeName: "Green Valley Market",
     price: 1.5,
     stockQuantity: 20,
@@ -403,9 +417,45 @@ test("enriches older order items without storeName from products and keeps snaps
   );
   assert.ok(order);
   assert.deepEqual(order.items, [
-    { name: "Carrots", price: 1.5, quantity: 2, subtotal: 3, storeName: "Green Valley Market" },
-    { name: "Legacy Item", price: 1, quantity: 1, subtotal: 1, storeName: null },
-    { name: "Snapshotted Item", price: 1, quantity: 1, subtotal: 1, storeName: "Original Store Snapshot" },
+    {
+      name: "Carrots",
+      price: 1.5,
+      quantity: 2,
+      subtotal: 3,
+      storeId: String(existingStoreId),
+      storeName: "Green Valley Market",
+      storeStatus: "PENDING",
+    },
+    {
+      name: "Legacy Item",
+      price: 1,
+      quantity: 1,
+      subtotal: 1,
+      storeId: null,
+      storeName: null,
+      storeStatus: "PENDING",
+    },
+    {
+      name: "Snapshotted Item",
+      price: 1,
+      quantity: 1,
+      subtotal: 1,
+      storeId: String(existingStoreId),
+      storeName: "Original Store Snapshot",
+      storeStatus: "PENDING",
+    },
+  ]);
+  assert.deepEqual(order.storeStatuses, [
+    {
+      storeId: String(existingStoreId),
+      storeName: "Green Valley Market",
+      status: "PENDING",
+    },
+    {
+      storeId: null,
+      storeName: null,
+      status: "PENDING",
+    },
   ]);
 });
 
@@ -465,7 +515,22 @@ test("new orders snapshot storeId and storeName on items from product data and i
   );
   assert.ok(listedOrder);
   assert.deepEqual(listedOrder.items, [
-    { name: "Milk", price: 4, quantity: 2, subtotal: 8, storeName: "Dairy Delight" },
+    {
+      name: "Milk",
+      price: 4,
+      quantity: 2,
+      subtotal: 8,
+      storeId: String(realStoreId),
+      storeName: "Dairy Delight",
+      storeStatus: "PENDING",
+    },
+  ]);
+  assert.deepEqual(listedOrder.storeStatuses, [
+    {
+      storeId: String(realStoreId),
+      storeName: "Dairy Delight",
+      status: "PENDING",
+    },
   ]);
 });
 
@@ -664,4 +729,311 @@ test("still reuses a cancellable pending unpaid order with no cancelled store st
     contactNumber: "555-0199",
     address: "456 Oak St",
   });
+});
+
+test("exposes cancelled and unaffected per-store statuses for mixed-store orders", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const mixedOrderId = new ObjectId();
+  const cancelledOrderId = new ObjectId();
+  const now = new Date();
+
+  await db.collection("orders").insertMany([
+    {
+      _id: mixedOrderId,
+      ...buildOrder({
+        createdAt: now,
+        updatedAt: now,
+        orderStatus: "PROCESSING",
+        paymentStatus: "PAID",
+        storeStatuses: {
+          [String(storeAId)]: "CANCELLED",
+          [String(storeBId)]: "PROCESSING",
+        },
+        items: [
+          {
+            productId: new ObjectId(),
+            name: "Apples",
+            storeId: storeAId,
+            storeName: "Store A",
+            price: 2,
+            quantity: 1,
+            subtotal: 2,
+          },
+          {
+            productId: new ObjectId(),
+            name: "Bread",
+            storeId: storeBId,
+            storeName: "Store B",
+            price: 3,
+            quantity: 1,
+            subtotal: 3,
+          },
+        ],
+        totalAmount: 5,
+      }),
+    },
+    {
+      _id: cancelledOrderId,
+      ...buildOrder({
+        createdAt: new Date(now.getTime() - 1000),
+        updatedAt: now,
+        orderStatus: "CANCELLED",
+        paymentStatus: "PAID",
+        storeStatuses: {
+          [String(storeAId)]: "PROCESSING",
+          [String(storeBId)]: "DELIVERED",
+        },
+        items: [
+          {
+            productId: new ObjectId(),
+            name: "Carrots",
+            storeId: storeAId,
+            storeName: "Store A",
+            price: 1.5,
+            quantity: 1,
+            subtotal: 1.5,
+          },
+          {
+            productId: new ObjectId(),
+            name: "Rolls",
+            storeId: storeBId,
+            storeName: "Store B",
+            price: 2.5,
+            quantity: 1,
+            subtotal: 2.5,
+          },
+        ],
+        totalAmount: 4,
+      }),
+    },
+  ]);
+  createdOrderIds.push(mixedOrderId, cancelledOrderId);
+
+  const { status, payload } = await fetchOrders(tokens.customerA);
+  assert.equal(status, 200);
+
+  const mixedOrder = payload.data.find(
+    (entry) => entry._id === String(mixedOrderId)
+  );
+  assert.ok(mixedOrder);
+  assert.equal(mixedOrder.orderStatus, "PROCESSING");
+  assert.deepEqual(mixedOrder.storeStatuses, [
+    {
+      storeId: String(storeAId),
+      storeName: "Store A",
+      status: "CANCELLED",
+    },
+    {
+      storeId: String(storeBId),
+      storeName: "Store B",
+      status: "PROCESSING",
+    },
+  ]);
+  assert.deepEqual(
+    mixedOrder.items.map((item) => ({
+      name: item.name,
+      storeId: item.storeId,
+      storeStatus: item.storeStatus,
+    })),
+    [
+      { name: "Apples", storeId: String(storeAId), storeStatus: "CANCELLED" },
+      {
+        name: "Bread",
+        storeId: String(storeBId),
+        storeStatus: "PROCESSING",
+      },
+    ]
+  );
+
+  const fullyCancelledOrder = payload.data.find(
+    (entry) => entry._id === String(cancelledOrderId)
+  );
+  assert.ok(fullyCancelledOrder);
+  assert.deepEqual(fullyCancelledOrder.storeStatuses, [
+    {
+      storeId: String(storeAId),
+      storeName: "Store A",
+      status: "CANCELLED",
+    },
+    {
+      storeId: String(storeBId),
+      storeName: "Store B",
+      status: "CANCELLED",
+    },
+  ]);
+});
+
+test("derives per-store statuses for legacy orders without stored storeStatuses", async () => {
+  const productAId = new ObjectId();
+  const productBId = new ObjectId();
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  createdProductIds.push(productAId, productBId);
+
+  await db.collection("products").insertMany([
+    {
+      _id: productAId,
+      name: "Legacy Apples",
+      storeId: storeAId,
+      storeName: "Legacy Market",
+      price: 2,
+      stockQuantity: 10,
+      availability: true,
+    },
+    {
+      _id: productBId,
+      name: "Legacy Bread",
+      storeId: storeBId,
+      storeName: "Old Bakery",
+      price: 3,
+      stockQuantity: 10,
+      availability: true,
+    },
+  ]);
+
+  const now = new Date();
+  const legacyConfirmedId = new ObjectId();
+  const legacyCancelledId = new ObjectId();
+  const legacyUnresolvedId = new ObjectId();
+
+  await db.collection("orders").insertMany([
+    {
+      _id: legacyConfirmedId,
+      ...buildOrder({
+        createdAt: now,
+        updatedAt: now,
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        items: [
+          {
+            productId: productAId,
+            name: "Legacy Apples",
+            price: 2,
+            quantity: 1,
+            subtotal: 2,
+          },
+          {
+            productId: productBId,
+            name: "Legacy Bread",
+            price: 3,
+            quantity: 1,
+            subtotal: 3,
+            storeName: "Snapshot Bakery",
+          },
+        ],
+        totalAmount: 5,
+      }),
+    },
+    {
+      _id: legacyCancelledId,
+      ...buildOrder({
+        createdAt: new Date(now.getTime() - 1000),
+        updatedAt: now,
+        orderStatus: "CANCELLED",
+        paymentStatus: "PAID",
+        items: [
+          {
+            productId: productAId,
+            name: "Legacy Apples",
+            price: 2,
+            quantity: 1,
+            subtotal: 2,
+          },
+        ],
+        totalAmount: 2,
+      }),
+    },
+    {
+      _id: legacyUnresolvedId,
+      ...buildOrder({
+        createdAt: new Date(now.getTime() - 2000),
+        updatedAt: now,
+        orderStatus: "PENDING",
+        paymentStatus: "UNPAID",
+        storeStatuses: { __unresolved__: "CANCELLED" },
+        items: [
+          {
+            productId: new ObjectId(),
+            name: "Mystery Item",
+            storeName: "Corner Shop",
+            price: 4,
+            quantity: 1,
+            subtotal: 4,
+          },
+        ],
+        totalAmount: 4,
+      }),
+    },
+  ]);
+  createdOrderIds.push(
+    legacyConfirmedId,
+    legacyCancelledId,
+    legacyUnresolvedId
+  );
+
+  const { status, payload } = await fetchOrders(tokens.customerA);
+  assert.equal(status, 200);
+
+  const confirmedOrder = payload.data.find(
+    (entry) => entry._id === String(legacyConfirmedId)
+  );
+  assert.ok(confirmedOrder);
+  assert.deepEqual(confirmedOrder.storeStatuses, [
+    {
+      storeId: String(storeAId),
+      storeName: "Legacy Market",
+      status: "CONFIRMED",
+    },
+    {
+      storeId: String(storeBId),
+      storeName: "Snapshot Bakery",
+      status: "CONFIRMED",
+    },
+  ]);
+  assert.deepEqual(
+    confirmedOrder.items.map((item) => ({
+      storeId: item.storeId,
+      storeName: item.storeName,
+      storeStatus: item.storeStatus,
+    })),
+    [
+      {
+        storeId: String(storeAId),
+        storeName: "Legacy Market",
+        storeStatus: "CONFIRMED",
+      },
+      {
+        storeId: String(storeBId),
+        storeName: "Snapshot Bakery",
+        storeStatus: "CONFIRMED",
+      },
+    ]
+  );
+
+  const cancelledOrder = payload.data.find(
+    (entry) => entry._id === String(legacyCancelledId)
+  );
+  assert.ok(cancelledOrder);
+  assert.deepEqual(cancelledOrder.storeStatuses, [
+    {
+      storeId: String(storeAId),
+      storeName: "Legacy Market",
+      status: "CANCELLED",
+    },
+  ]);
+  assert.equal(cancelledOrder.items[0].storeStatus, "CANCELLED");
+
+  const unresolvedOrder = payload.data.find(
+    (entry) => entry._id === String(legacyUnresolvedId)
+  );
+  assert.ok(unresolvedOrder);
+  assert.deepEqual(unresolvedOrder.storeStatuses, [
+    {
+      storeId: null,
+      storeName: "Corner Shop",
+      status: "CANCELLED",
+    },
+  ]);
+  assert.equal(unresolvedOrder.items[0].storeStatus, "CANCELLED");
 });

@@ -6,6 +6,7 @@ import { resolveUserId } from "../carts/carts.service.js";
 import { getProductsCollection } from "../products/products.model.js";
 import { expireOrderPaymentsAfterCancellation } from "../payments/payments.service.js";
 import { resolveManagerActiveStore } from "../products/products.service.js";
+import { getStoresCollection } from "../stores/stores.model.js";
 import {
   validatePaginationLimit,
   validatePaginationPage,
@@ -397,31 +398,238 @@ function toLookupObjectId(productId) {
   return null;
 }
 
-async function getProductStoreNamesByProductId(items) {
-  const productIds = items
-    .filter((item) => !hasStoreName(item))
-    .map((item) => toLookupObjectId(item?.productId))
-    .filter(Boolean);
+function getStoreStatusMap(order) {
+  const storeStatuses = order?.storeStatuses;
 
-  if (productIds.length === 0) {
+  return storeStatuses &&
+    typeof storeStatuses === "object" &&
+    !Array.isArray(storeStatuses)
+    ? storeStatuses
+    : {};
+}
+
+function deriveCustomerStoreStatus(orderStatus, storeStatusMap, storeIdString) {
+  if (orderStatus === ORDER_STATUS.CANCELLED) {
+    return ORDER_STATUS.CANCELLED;
+  }
+
+  if (storeIdString) {
+    const storeStatus = storeStatusMap[storeIdString];
+    if (typeof storeStatus === "string" && storeStatus) {
+      return storeStatus;
+    }
+  } else {
+    const unresolvedStatus = storeStatusMap[UNRESOLVED_STORE_KEY];
+    if (typeof unresolvedStatus === "string" && unresolvedStatus) {
+      return unresolvedStatus;
+    }
+  }
+
+  return typeof orderStatus === "string" ? orderStatus : null;
+}
+
+async function getProductStoreInfoByProductId(items) {
+  const productIds = new Map();
+
+  for (const item of items) {
+    if (hasStoreName(item) && normalizeObjectId(item?.storeId)) {
+      continue;
+    }
+
+    const productId = toLookupObjectId(item?.productId);
+    if (productId) {
+      productIds.set(String(productId), productId);
+    }
+  }
+
+  if (productIds.size === 0) {
     return new Map();
   }
 
   const products = await getProductsCollection()
     .find(
-      { _id: { $in: productIds } },
-      { projection: { storeName: 1 } }
+      { _id: { $in: [...productIds.values()] } },
+      { projection: { _id: 1, storeId: 1, storeName: 1 } }
     )
     .toArray();
 
   return new Map(
-    products
-      .filter(
-        (product) =>
+    products.map((product) => [
+      String(product._id),
+      {
+        storeId: normalizeObjectId(product.storeId),
+        storeName:
           typeof product.storeName === "string" &&
           product.storeName.trim() !== ""
+            ? product.storeName
+            : null,
+      },
+    ])
+  );
+}
+
+async function getStoreNamesByIds(storeIdStrings) {
+  const storeObjectIds = new Map();
+
+  for (const storeId of storeIdStrings) {
+    if (ObjectId.isValid(storeId)) {
+      storeObjectIds.set(storeId, new ObjectId(storeId));
+    }
+  }
+
+  if (storeObjectIds.size === 0) {
+    return new Map();
+  }
+
+  const stores = await getStoresCollection()
+    .find(
+      { _id: { $in: [...storeObjectIds.values()] } },
+      { projection: { _id: 1, name: 1 } }
+    )
+    .toArray();
+
+  return new Map(
+    stores
+      .filter(
+        (store) =>
+          typeof store.name === "string" && store.name.trim() !== ""
       )
-      .map((product) => [String(product._id), product.storeName])
+      .map((store) => [String(store._id), store.name])
+  );
+}
+
+function buildCustomerOrderStoreDetails({
+  order,
+  productStoreInfoByProductId,
+  storeNamesById,
+}) {
+  const storeStatusMap = getStoreStatusMap(order);
+  const rawItems = Array.isArray(order.items) ? order.items : [];
+  const entryByKey = new Map();
+  const storeStatuses = [];
+
+  const items = rawItems.map((item) => {
+    const productStoreInfo = productStoreInfoByProductId.get(
+      String(item?.productId)
+    );
+    const storeId =
+      normalizeObjectId(item?.storeId) ?? productStoreInfo?.storeId ?? null;
+    const storeIdString = storeId ? String(storeId) : null;
+    const storeName =
+      (hasStoreName(item) ? item.storeName : productStoreInfo?.storeName) ??
+      (storeIdString ? storeNamesById.get(storeIdString) : null) ??
+      null;
+    const storeStatus = deriveCustomerStoreStatus(
+      order.orderStatus,
+      storeStatusMap,
+      storeIdString
+    );
+    const entryKey = storeIdString
+      ? `store:${storeIdString}`
+      : `unresolved:${storeName ?? ""}`;
+    const existingEntry = entryByKey.get(entryKey);
+
+    if (existingEntry) {
+      if (!existingEntry.storeName && storeName) {
+        existingEntry.storeName = storeName;
+      }
+    } else {
+      const entry = {
+        storeId: storeIdString,
+        storeName,
+        status: storeStatus,
+      };
+      entryByKey.set(entryKey, entry);
+      storeStatuses.push(entry);
+    }
+
+    return {
+      name: item?.name ?? null,
+      price: typeof item?.price === "number" ? item.price : null,
+      quantity: item?.quantity ?? null,
+      subtotal: typeof item?.subtotal === "number" ? item.subtotal : null,
+      storeId: storeIdString,
+      storeName,
+      storeStatus,
+    };
+  });
+
+  for (const [storeKey, rawStatus] of Object.entries(storeStatusMap)) {
+    if (typeof rawStatus !== "string" || !rawStatus) {
+      continue;
+    }
+
+    if (storeKey === UNRESOLVED_STORE_KEY) {
+      if (!storeStatuses.some((entry) => entry.storeId === null)) {
+        storeStatuses.push({
+          storeId: null,
+          storeName: null,
+          status: deriveCustomerStoreStatus(
+            order.orderStatus,
+            storeStatusMap,
+            null
+          ),
+        });
+      }
+      continue;
+    }
+
+    const entryKey = `store:${storeKey}`;
+    if (entryByKey.has(entryKey)) {
+      continue;
+    }
+
+    const entry = {
+      storeId: storeKey,
+      storeName: storeNamesById.get(storeKey) ?? null,
+      status: deriveCustomerStoreStatus(
+        order.orderStatus,
+        storeStatusMap,
+        storeKey
+      ),
+    };
+    entryByKey.set(entryKey, entry);
+    storeStatuses.push(entry);
+  }
+
+  return { items, storeStatuses };
+}
+
+async function buildCustomerOrderDetailsForOrders(orders) {
+  const allItems = orders.flatMap((order) =>
+    Array.isArray(order.items) ? order.items : []
+  );
+  const productStoreInfoByProductId =
+    await getProductStoreInfoByProductId(allItems);
+  const candidateStoreIds = new Set();
+
+  for (const order of orders) {
+    for (const storeKey of Object.keys(getStoreStatusMap(order))) {
+      if (storeKey !== UNRESOLVED_STORE_KEY) {
+        candidateStoreIds.add(storeKey);
+      }
+    }
+
+    for (const item of Array.isArray(order.items) ? order.items : []) {
+      const productStoreInfo = productStoreInfoByProductId.get(
+        String(item?.productId)
+      );
+      const storeId =
+        normalizeObjectId(item?.storeId) ?? productStoreInfo?.storeId ?? null;
+      if (storeId) {
+        candidateStoreIds.add(String(storeId));
+      }
+    }
+  }
+
+  const storeNamesById = await getStoreNamesByIds(candidateStoreIds);
+
+  return orders.map((order) =>
+    buildCustomerOrderStoreDetails({
+      order,
+      productStoreInfoByProductId,
+      storeNamesById,
+    })
   );
 }
 
@@ -441,42 +649,37 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
           orderStatus: 1,
           deliveryInfo: 1,
           items: 1,
+          storeStatuses: 1,
         },
       }
     )
     .sort({ createdAt: -1 })
     .toArray();
 
-  const allItems = orders.flatMap((order) =>
-    Array.isArray(order.items) ? order.items : []
-  );
-  const storeNameByProductId = await getProductStoreNamesByProductId(allItems);
+  const orderDetails = await buildCustomerOrderDetailsForOrders(orders);
 
-  return orders.map((order) => ({
-    _id: order._id,
-    createdAt: order.createdAt,
-    paidAt: order.paidAt ?? null,
-    totalAmount: order.totalAmount,
-    paymentStatus: order.paymentStatus,
-    orderStatus: order.orderStatus,
-    deliveryInfo:
-      order.deliveryInfo && typeof order.deliveryInfo === "object"
-        ? {
-            customerName: order.deliveryInfo.customerName ?? null,
-            contactNumber: order.deliveryInfo.contactNumber ?? null,
-            address: order.deliveryInfo.address ?? null,
-          }
-        : null,
-    items: (Array.isArray(order.items) ? order.items : []).map((item) => ({
-      name: item?.name ?? null,
-      price: typeof item?.price === "number" ? item.price : null,
-      quantity: item?.quantity ?? null,
-      subtotal: typeof item?.subtotal === "number" ? item.subtotal : null,
-      storeName: hasStoreName(item)
-        ? item.storeName
-        : storeNameByProductId.get(String(item?.productId)) ?? null,
-    })),
-  }));
+  return orders.map((order, index) => {
+    const { items, storeStatuses } = orderDetails[index];
+
+    return {
+      _id: order._id,
+      createdAt: order.createdAt,
+      paidAt: order.paidAt ?? null,
+      totalAmount: order.totalAmount,
+      paymentStatus: order.paymentStatus,
+      orderStatus: order.orderStatus,
+      deliveryInfo:
+        order.deliveryInfo && typeof order.deliveryInfo === "object"
+          ? {
+              customerName: order.deliveryInfo.customerName ?? null,
+              contactNumber: order.deliveryInfo.contactNumber ?? null,
+              address: order.deliveryInfo.address ?? null,
+            }
+          : null,
+      items,
+      storeStatuses,
+    };
+  });
 }
 
 function getOrderItemSubtotal(item) {
@@ -976,6 +1179,8 @@ export async function getCustomerOrderStatus({
         totalAmount: 1,
         paidAt: 1,
         createdAt: 1,
+        items: 1,
+        storeStatuses: 1,
       },
     }
   );
@@ -984,6 +1189,8 @@ export async function getCustomerOrderStatus({
     throw createHttpError(404, "Order not found");
   }
 
+  const [{ storeStatuses }] = await buildCustomerOrderDetailsForOrders([order]);
+
   return {
     _id: order._id,
     paymentStatus: order.paymentStatus,
@@ -991,5 +1198,6 @@ export async function getCustomerOrderStatus({
     totalAmount: order.totalAmount,
     paidAt: order.paidAt ?? null,
     createdAt: order.createdAt,
+    storeStatuses,
   };
 }

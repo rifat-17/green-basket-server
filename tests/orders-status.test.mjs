@@ -240,6 +240,7 @@ test("returns only allowed order status fields for the owning customer", async (
     "orderStatus",
     "paidAt",
     "paymentStatus",
+    "storeStatuses",
     "totalAmount",
   ]);
   assert.equal(payload.data._id, String(insertResult.insertedId));
@@ -248,4 +249,74 @@ test("returns only allowed order status fields for the owning customer", async (
   assert.equal(payload.data.totalAmount, 10);
   assert.equal(payload.data.paidAt, paidAt.toISOString());
   assert.equal(payload.data.createdAt, createdAt.toISOString());
+  assert.deepEqual(payload.data.storeStatuses, [
+    { storeId: null, storeName: null, status: "CONFIRMED" },
+  ]);
+});
+
+test("exposes mixed-store cancellation statuses in order details", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const createdAt = new Date("2026-12-20T10:00:00.000Z");
+  const orderId = new ObjectId();
+
+  await db.collection("orders").insertOne({
+    _id: orderId,
+    userId: new ObjectId(users.customerA),
+    deliveryInfo: {
+      customerName: "Customer A",
+      contactNumber: "555-0101",
+      address: "123 Pine St",
+    },
+    items: [
+      {
+        productId: new ObjectId(),
+        name: "Apples",
+        storeId: storeAId,
+        storeName: "Store A",
+        price: 2,
+        quantity: 1,
+        subtotal: 2,
+      },
+      {
+        productId: new ObjectId(),
+        name: "Bread",
+        storeId: storeBId,
+        storeName: "Store B",
+        price: 3,
+        quantity: 1,
+        subtotal: 3,
+      },
+    ],
+    totalAmount: 5,
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    storeStatuses: {
+      [String(storeAId)]: "CANCELLED",
+      [String(storeBId)]: "CONFIRMED",
+    },
+    createdAt,
+    updatedAt: createdAt,
+  });
+  createdOrderIds.push(orderId);
+
+  const { status, payload } = await fetchOrderStatus(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.success, true);
+  assert.deepEqual(payload.data.storeStatuses, [
+    {
+      storeId: String(storeAId),
+      storeName: "Store A",
+      status: "CANCELLED",
+    },
+    {
+      storeId: String(storeBId),
+      storeName: "Store B",
+      status: "CONFIRMED",
+    },
+  ]);
 });
