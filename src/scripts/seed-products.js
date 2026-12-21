@@ -1,13 +1,13 @@
 /**
- * Development-only seed for GreenBasket products.
+ * Development-only seed for GreenBasket products with local image uploads to Cloudinary.
  *
- * Run with: npm run seed:products
+ * Run with: STORE_ID=<active-store-object-id> npm run seed:products
  * Never runs when NODE_ENV is "production" (or "prod").
- *
- * Images are NOT uploaded. imageUrl/imagePublicId are clearly marked
- * placeholders so seeded rows can be replaced later without Cloudinary cleanup.
  */
 
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ObjectId } from "mongodb";
 
 import {
@@ -16,16 +16,35 @@ import {
 } from "../config/db.js";
 import { getCategoriesCollection } from "../modules/categories/categories.model.js";
 import { getProductsCollection } from "../modules/products/products.model.js";
+import {
+  validateDiscountedPrice,
+  validatePrice,
+  validateProductDescription,
+  validateProductName,
+  validateStockQuantity,
+  validateUnit,
+} from "../modules/products/products.validation.js";
 import { getStoresCollection } from "../modules/stores/stores.model.js";
+import {
+  deleteProductImage,
+  uploadProductImage,
+} from "../services/cloudinary.service.js";
 
-const STORE_ID = "6b2575760497af519b253f28";
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-const SEED_PRODUCTS = [
+export const SEED_ASSETS_DIR = path.resolve(
+  __dirname,
+  "../../seed-assets/products"
+);
+
+export const SEED_PRODUCTS = [
   {
     name: "Fazli Mango",
     description:
       "Sweet and juicy seasonal Fazli mangoes from Rajshahi, hand-picked and ripened naturally.",
     category: "Fruits",
+    imageFile: "fazli-mango.jpg",
     price: 180,
     discountedPrice: 160,
     unit: "1 kg",
@@ -36,6 +55,7 @@ const SEED_PRODUCTS = [
     description:
       "Fresh Bombai lychees from Bogura with thin skin and a fragrant, juicy pulp.",
     category: "Fruits",
+    imageFile: "bogura-lychee.jpg",
     price: 220,
     discountedPrice: null,
     unit: "500 gm",
@@ -46,6 +66,7 @@ const SEED_PRODUCTS = [
     description:
       "Farm-fresh ripe papaya, rich in vitamins and perfect for breakfast or dessert.",
     category: "Fruits",
+    imageFile: "ripe-papaya.jpg",
     price: 85,
     discountedPrice: 75,
     unit: "1 pc",
@@ -56,6 +77,7 @@ const SEED_PRODUCTS = [
     description:
       "Firm, ripe tomatoes sourced from local farms, ideal for curries, salads and chutney.",
     category: "Vegetables",
+    imageFile: "fresh-tomato.jpg",
     price: 70,
     discountedPrice: 60,
     unit: "1 kg",
@@ -66,6 +88,7 @@ const SEED_PRODUCTS = [
     description:
       "Pungent green chillies picked this morning to add heat to everyday Bangladeshi cooking.",
     category: "Vegetables",
+    imageFile: "green-chilli.jpg",
     price: 35,
     discountedPrice: null,
     unit: "250 gm",
@@ -76,6 +99,7 @@ const SEED_PRODUCTS = [
     description:
       "Tender local brinjals with thin skin, great for beguni, bhorta and stir-fries.",
     category: "Vegetables",
+    imageFile: "brinjal-begun.jpg",
     price: 60,
     discountedPrice: 55,
     unit: "1 kg",
@@ -86,6 +110,7 @@ const SEED_PRODUCTS = [
     description:
       "Fresh bunches of red spinach, washed and trimmed, a staple source of iron.",
     category: "Vegetables",
+    imageFile: "red-spinach.jpg",
     price: 20,
     discountedPrice: null,
     unit: "1 bundle",
@@ -96,6 +121,7 @@ const SEED_PRODUCTS = [
     description:
       "Pure, unadulterated cow milk collected from local dairy farms every morning.",
     category: "Dairy",
+    imageFile: "fresh-cow-milk.jpg",
     price: 90,
     discountedPrice: null,
     unit: "1 L",
@@ -106,6 +132,7 @@ const SEED_PRODUCTS = [
     description:
       "Traditional thick sweet yogurt from Bogura, made with fresh milk and caramelised sugar.",
     category: "Dairy",
+    imageFile: "bogura-doi.jpg",
     price: 120,
     discountedPrice: 110,
     unit: "500 gm",
@@ -116,6 +143,7 @@ const SEED_PRODUCTS = [
     description:
       "A dozen farm-fresh eggs with firm yolks, packed carefully to avoid breakage.",
     category: "Dairy",
+    imageFile: "farm-fresh-eggs.jpg",
     price: 145,
     discountedPrice: 135,
     unit: "12 pcs",
@@ -126,6 +154,7 @@ const SEED_PRODUCTS = [
     description:
       "Hygienically processed broiler chicken, cleaned and cut, ready for the pot.",
     category: "Meat",
+    imageFile: "broiler-chicken.jpg",
     price: 195,
     discountedPrice: 185,
     unit: "1 kg",
@@ -136,6 +165,7 @@ const SEED_PRODUCTS = [
     description:
       "Fresh bone-in beef from a local butcher, ideal for bhuna, rezala and curry.",
     category: "Meat",
+    imageFile: "beef-bone-in.jpg",
     price: 780,
     discountedPrice: null,
     unit: "1 kg",
@@ -146,6 +176,7 @@ const SEED_PRODUCTS = [
     description:
       "Fresh river rui fish sold by live weight, cleaned and cut on request.",
     category: "Fish",
+    imageFile: "rui-fish.jpg",
     price: 380,
     discountedPrice: 360,
     unit: "1 kg",
@@ -156,6 +187,7 @@ const SEED_PRODUCTS = [
     description:
       "Premium Padma hilsa, prized for its soft texture and rich flavour, best steamed with mustard.",
     category: "Fish",
+    imageFile: "padma-hilsa-fish.jpg",
     price: 1500,
     discountedPrice: null,
     unit: "1 kg",
@@ -166,6 +198,7 @@ const SEED_PRODUCTS = [
     description:
       "Polished Miniket rice with long, slender grains, the everyday choice for Bangladeshi meals.",
     category: "Groceries",
+    imageFile: "miniket-rice.jpg",
     price: 390,
     discountedPrice: 375,
     unit: "5 kg",
@@ -173,28 +206,69 @@ const SEED_PRODUCTS = [
   },
 ];
 
-function assertNotProduction() {
-  const env = String(process.env.NODE_ENV ?? "").trim().toLowerCase();
+export function assertNotProduction(nodeEnv = process.env.NODE_ENV) {
+  const env = String(nodeEnv ?? "").trim().toLowerCase();
 
   if (env === "production" || env === "prod") {
     throw new Error("Refusing to run the product seed in production.");
   }
 }
 
-function slugify(value) {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+export function normalizeProductName(name) {
+  return String(name ?? "").trim().toLowerCase();
 }
 
-// Placeholder assets only - nothing is uploaded to Cloudinary.
-function buildPlaceholderImage(name) {
-  const slug = slugify(name);
+export function validateSeedProduct(seed) {
+  const name = validateProductName(seed.name);
+  const description = validateProductDescription(seed.description);
+  const price = validatePrice(seed.price);
+  const discountedPrice = validateDiscountedPrice(seed.discountedPrice, price);
+  const unit = validateUnit(seed.unit);
+  const stockQuantity = validateStockQuantity(seed.stockQuantity);
+
+  if (typeof seed.category !== "string" || !seed.category.trim()) {
+    throw new Error(`Missing category for seed product "${name}"`);
+  }
+
+  if (typeof seed.imageFile !== "string" || !seed.imageFile.trim()) {
+    throw new Error(`Missing imageFile for seed product "${name}"`);
+  }
 
   return {
-    imageUrl: `https://placehold.co/600x400?text=${encodeURIComponent(name)}`,
-    imagePublicId: `seed-placeholder/${slug}`,
+    name,
+    description,
+    category: seed.category.trim(),
+    imageFile: seed.imageFile.trim(),
+    price,
+    discountedPrice,
+    unit,
+    stockQuantity,
+  };
+}
+
+export function buildSeedProductDocument({
+  validatedSeed,
+  category,
+  store,
+  uploadedImage,
+  now = new Date(),
+}) {
+  return {
+    name: validatedSeed.name,
+    description: validatedSeed.description,
+    categoryId: category._id,
+    categoryName: category.name,
+    storeId: store._id,
+    storeName: store.name,
+    imageUrl: uploadedImage.secure_url,
+    imagePublicId: uploadedImage.public_id,
+    price: validatedSeed.price,
+    discountedPrice: validatedSeed.discountedPrice,
+    unit: validatedSeed.unit,
+    stockQuantity: validatedSeed.stockQuantity,
+    availability: validatedSeed.stockQuantity > 0,
+    createdAt: now,
+    updatedAt: now,
   };
 }
 
@@ -215,9 +289,15 @@ async function resolveActiveCategories(names) {
   return byName;
 }
 
-async function resolveStore(storeId) {
+async function resolveStoreFromEnv() {
+  const storeId = process.env.STORE_ID?.trim();
+
+  if (!storeId) {
+    throw new Error("STORE_ID environment variable is required.");
+  }
+
   if (!ObjectId.isValid(storeId)) {
-    throw new Error(`Invalid store id: ${storeId}`);
+    throw new Error(`Invalid STORE_ID environment variable: ${storeId}`);
   }
 
   const store = await getStoresCollection().findOne({
@@ -232,62 +312,86 @@ async function resolveStore(storeId) {
   return store;
 }
 
+async function cleanupUploadedImage(publicId, productName) {
+  if (!publicId) {
+    return;
+  }
+
+  try {
+    await deleteProductImage(publicId);
+  } catch (cleanupError) {
+    console.error(
+      `Failed to clean up Cloudinary image (${publicId}) for "${productName}":`,
+      cleanupError.message
+    );
+  }
+}
+
 async function main() {
   assertNotProduction();
 
-  const categoryNames = [...new Set(SEED_PRODUCTS.map((p) => p.category))];
+  const validatedSeeds = SEED_PRODUCTS.map(validateSeedProduct);
+  const categoryNames = [...new Set(validatedSeeds.map((item) => item.category))];
 
   await connectToMongoDB();
 
-  const store = await resolveStore(STORE_ID);
+  const store = await resolveStoreFromEnv();
   const categories = await resolveActiveCategories(categoryNames);
   const products = getProductsCollection();
 
   const existing = await products
     .find({ storeId: store._id }, { projection: { name: 1 } })
     .toArray();
-  const existingNames = new Set(existing.map((product) => product.name));
+  const existingNames = new Set(
+    existing.map((product) => normalizeProductName(product.name))
+  );
 
-  const now = new Date();
   let inserted = 0;
   let skipped = 0;
+  const failed = [];
 
-  for (const seed of SEED_PRODUCTS) {
-    if (existingNames.has(seed.name)) {
+  for (const seed of validatedSeeds) {
+    const normalizedName = normalizeProductName(seed.name);
+
+    if (existingNames.has(normalizedName)) {
       skipped += 1;
       continue;
     }
 
     const category = categories.get(seed.category);
-
-    const product = {
-      name: seed.name,
-      description: seed.description,
-      categoryId: category._id,
-      categoryName: category.name,
-      storeId: store._id,
-      storeName: store.name,
-      ...buildPlaceholderImage(seed.name),
-      price: seed.price,
-      discountedPrice: seed.discountedPrice,
-      unit: seed.unit,
-      stockQuantity: seed.stockQuantity,
-      availability: seed.stockQuantity > 0,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const imagePath = path.join(SEED_ASSETS_DIR, seed.imageFile);
+    let uploadedImage = null;
 
     try {
+      const imageBuffer = await fs.readFile(imagePath);
+      uploadedImage = await uploadProductImage(imageBuffer);
+
+      const product = buildSeedProductDocument({
+        validatedSeed: seed,
+        category,
+        store,
+        uploadedImage,
+        now: new Date(),
+      });
+
       await products.insertOne(product);
-      existingNames.add(product.name);
+      existingNames.add(normalizedName);
       inserted += 1;
     } catch (error) {
+      if (uploadedImage?.public_id) {
+        await cleanupUploadedImage(uploadedImage.public_id, seed.name);
+      }
+
       if (error?.code === 11000) {
+        existingNames.add(normalizedName);
         skipped += 1;
         continue;
       }
 
-      throw error;
+      failed.push({
+        name: seed.name,
+        reason: error?.message || "Unknown error",
+      });
     }
   }
 
@@ -296,17 +400,31 @@ async function main() {
   );
   console.log(`Inserted: ${inserted}`);
   console.log(`Skipped (already present): ${skipped}`);
+  console.log(`Failed: ${failed.length}`);
+
+  if (failed.length > 0) {
+    for (const item of failed) {
+      console.error(` - ${item.name}: ${item.reason}`);
+    }
+    process.exitCode = 1;
+  }
 }
 
-main()
-  .catch((error) => {
-    console.error("Product seed failed:", error.message);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    try {
-      await disconnectFromMongoDB();
-    } catch (error) {
-      console.error("Failed to close the MongoDB connection:", error.message);
-    }
-  });
+const isDirectExecution =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === __filename;
+
+if (isDirectExecution) {
+  main()
+    .catch((error) => {
+      console.error("Product seed failed:", error.message);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      try {
+        await disconnectFromMongoDB();
+      } catch (error) {
+        console.error("Failed to close the MongoDB connection:", error.message);
+      }
+    });
+}
