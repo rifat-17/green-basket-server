@@ -6,6 +6,7 @@ import {
   createOrderHandler,
   getCustomerOrdersHandler,
   getCustomerOrderStatusHandler,
+  getStoreOrdersHandler,
 } from "./orders.controller.js";
 
 const router = Router();
@@ -22,6 +23,13 @@ router.get(
   verifyToken,
   authorizeRoles("CUSTOMER"),
   getCustomerOrdersHandler
+);
+
+router.get(
+  "/store-orders",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  getStoreOrdersHandler
 );
 
 router.patch(

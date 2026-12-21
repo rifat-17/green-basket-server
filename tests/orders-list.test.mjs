@@ -409,24 +409,85 @@ test("enriches older order items without storeName from products and keeps snaps
   ]);
 });
 
-test("new orders snapshot storeName on items from product data", async () => {
+test("new orders snapshot storeId and storeName on items from product data and ignore frontend storeId", async () => {
   const productId = new ObjectId();
+  const realStoreId = new ObjectId();
+  const spoofedStoreId = new ObjectId();
   createdProductIds.push(productId);
   const customerObjectId = new ObjectId(users.customerA);
 
   await db.collection("products").insertOne({
     _id: productId,
     name: "Milk",
-    storeId: new ObjectId(),
+    storeId: realStoreId,
     storeName: "Dairy Delight",
     price: 4,
     stockQuantity: 10,
     availability: true,
   });
   const now = new Date();
+  await db.collection("carts").deleteMany({ userId: customerObjectId });
   await db.collection("carts").insertOne({
     userId: customerObjectId,
     items: [{ productId, quantity: 2 }],
+    createdAt: now,
+    updatedAt: now,
+  });
+  createdCartUserIds.push(customerObjectId);
+
+  const createResult = await createOrderViaApi(tokens.customerA, {
+    storeId: String(spoofedStoreId),
+    items: [{ productId: String(productId), storeId: String(spoofedStoreId), quantity: 2 }],
+    deliveryInfo: {
+      customerName: "Customer A",
+      contactNumber: "555-0101",
+      address: "123 Pine St",
+    },
+  });
+  assert.equal(createResult.status, 201);
+  createdOrderIds.push(new ObjectId(createResult.payload.data._id));
+
+  assert.equal(
+    String(createResult.payload.data.items[0].storeId),
+    String(realStoreId)
+  );
+
+  const savedOrder = await db
+    .collection("orders")
+    .findOne({ _id: new ObjectId(createResult.payload.data._id) });
+  assert.equal(String(savedOrder.items[0].storeId), String(realStoreId));
+  assert.equal(savedOrder.items[0].storeName, "Dairy Delight");
+
+  const { status, payload } = await fetchOrders(tokens.customerA);
+  assert.equal(status, 200);
+  const listedOrder = payload.data.find(
+    (entry) => entry._id === createResult.payload.data._id
+  );
+  assert.ok(listedOrder);
+  assert.deepEqual(listedOrder.items, [
+    { name: "Milk", price: 4, quantity: 2, subtotal: 8, storeName: "Dairy Delight" },
+  ]);
+});
+
+test("rejects order creation when product storeId is missing or invalid", async () => {
+  const productId = new ObjectId();
+  createdProductIds.push(productId);
+  const customerObjectId = new ObjectId(users.customerA);
+
+  await db.collection("products").insertOne({
+    _id: productId,
+    name: "Unowned Product",
+    storeId: "not-a-valid-store-id",
+    storeName: "Broken Store",
+    price: 5,
+    stockQuantity: 10,
+    availability: true,
+  });
+  const now = new Date();
+  await db.collection("carts").deleteMany({ userId: customerObjectId });
+  await db.collection("carts").insertOne({
+    userId: customerObjectId,
+    items: [{ productId, quantity: 1 }],
     createdAt: now,
     updatedAt: now,
   });
@@ -439,21 +500,5 @@ test("new orders snapshot storeName on items from product data", async () => {
       address: "123 Pine St",
     },
   });
-  assert.equal(createResult.status, 201);
-  createdOrderIds.push(new ObjectId(createResult.payload.data._id));
-
-  const savedOrder = await db
-    .collection("orders")
-    .findOne({ _id: new ObjectId(createResult.payload.data._id) });
-  assert.equal(savedOrder.items[0].storeName, "Dairy Delight");
-
-  const { status, payload } = await fetchOrders(tokens.customerA);
-  assert.equal(status, 200);
-  const listedOrder = payload.data.find(
-    (entry) => entry._id === createResult.payload.data._id
-  );
-  assert.ok(listedOrder);
-  assert.deepEqual(listedOrder.items, [
-    { name: "Milk", price: 4, quantity: 2, subtotal: 8, storeName: "Dairy Delight" },
-  ]);
+  assert.equal(createResult.status, 409);
 });

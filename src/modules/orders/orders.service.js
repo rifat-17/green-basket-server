@@ -4,6 +4,11 @@ import { ObjectId } from "mongodb";
 import { getCartsCollection } from "../carts/carts.model.js";
 import { resolveUserId } from "../carts/carts.service.js";
 import { getProductsCollection } from "../products/products.model.js";
+import { resolveManagerActiveStore } from "../products/products.service.js";
+import {
+  validatePaginationLimit,
+  validatePaginationPage,
+} from "../products/products.validation.js";
 import { ORDER_STATUS, PAYMENT_STATUS } from "./orders.constant.js";
 import { getOrdersCollection } from "./orders.model.js";
 import { validateDeliveryInfo } from "./orders.validation.js";
@@ -21,6 +26,21 @@ function toPositiveNumber(value) {
 
 function roundCurrency(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function resolveProductStoreId(storeIdInput) {
+  if (storeIdInput instanceof ObjectId) {
+    return storeIdInput;
+  }
+
+  if (
+    typeof storeIdInput === "string" &&
+    ObjectId.isValid(storeIdInput.trim())
+  ) {
+    return new ObjectId(storeIdInput.trim());
+  }
+
+  throw createHttpError(409, "Product store ownership is missing or invalid");
 }
 
 function getEffectivePrice(product) {
@@ -44,6 +64,18 @@ function resolveOrderId(orderIdInput) {
   }
 
   return new ObjectId(orderIdInput);
+}
+
+function normalizeObjectId(value) {
+  if (value instanceof ObjectId) {
+    return value;
+  }
+
+  if (typeof value === "string" && ObjectId.isValid(value.trim())) {
+    return new ObjectId(value.trim());
+  }
+
+  return null;
 }
 
 function getDeliveryInfoInput(body) {
@@ -218,11 +250,13 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
       );
     }
 
+    const storeId = resolveProductStoreId(product.storeId);
     const price = getEffectivePrice(product);
 
     return {
       productId: product._id,
       name: product.name,
+      storeId,
       storeName:
         typeof product.storeName === "string" && product.storeName.trim()
           ? product.storeName
@@ -400,6 +434,163 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
         : storeNameByProductId.get(String(item?.productId)) ?? null,
     })),
   }));
+}
+
+function getOrderItemSubtotal(item) {
+  if (typeof item?.subtotal === "number" && Number.isFinite(item.subtotal)) {
+    return item.subtotal;
+  }
+
+  const price = Number(item?.price);
+  const quantity = Number(item?.quantity);
+
+  if (Number.isFinite(price) && Number.isFinite(quantity)) {
+    return price * quantity;
+  }
+
+  return 0;
+}
+
+function buildStoreOrderItem(item, product, store) {
+  const subtotal = getOrderItemSubtotal(item);
+
+  return {
+    productId: item?.productId != null ? String(item.productId) : null,
+    name:
+      typeof item?.name === "string"
+        ? item.name
+        : typeof product?.name === "string"
+          ? product.name
+          : null,
+    price:
+      typeof item?.price === "number" && Number.isFinite(item.price)
+        ? item.price
+        : null,
+    quantity: item?.quantity ?? null,
+    subtotal: roundCurrency(subtotal),
+    storeName: hasStoreName(item)
+      ? item.storeName
+      : typeof product?.storeName === "string" && product.storeName.trim() !== ""
+        ? product.storeName
+        : store.name ?? null,
+  };
+}
+
+export async function getStoreOrders({ managerId, page, limit } = {}) {
+  const currentPage = validatePaginationPage(page);
+  const pageLimit = validatePaginationLimit(limit);
+  const store = await resolveManagerActiveStore(managerId);
+  const storeIdString = String(store._id);
+
+  const storeProducts = await getProductsCollection()
+    .find(
+      { $or: [{ storeId: store._id }, { storeId: storeIdString }] },
+      { projection: { _id: 1, name: 1, storeId: 1, storeName: 1 } }
+    )
+    .toArray();
+  const storeProductsById = new Map(
+    storeProducts.map((product) => [String(product._id), product])
+  );
+
+  const productIdCandidates = storeProducts.flatMap((product) => [
+    product._id,
+    String(product._id),
+  ]);
+  const itemMatchConditions = [
+    { "items.storeId": { $in: [store._id, storeIdString] } },
+  ];
+
+  if (productIdCandidates.length > 0) {
+    itemMatchConditions.push({
+      "items.productId": { $in: productIdCandidates },
+    });
+  }
+
+  const orders = await getOrdersCollection()
+    .find(
+      { $or: itemMatchConditions },
+      {
+        projection: {
+          _id: 1,
+          createdAt: 1,
+          deliveryInfo: 1,
+          items: 1,
+          paymentStatus: 1,
+          orderStatus: 1,
+        },
+      }
+    )
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  const storeOrders = [];
+
+  for (const order of orders) {
+    const rawItems = Array.isArray(order.items) ? order.items : [];
+    const items = [];
+    let storeSubtotal = 0;
+
+    for (const item of rawItems) {
+      const snapshotStoreId = normalizeObjectId(item?.storeId);
+      let product = null;
+
+      if (snapshotStoreId) {
+        if (!snapshotStoreId.equals(store._id)) {
+          continue;
+        }
+
+        const productId = normalizeObjectId(item?.productId);
+        product = productId
+          ? storeProductsById.get(String(productId)) ?? null
+          : null;
+      } else {
+        const productId = normalizeObjectId(item?.productId);
+        product = productId
+          ? storeProductsById.get(String(productId)) ?? null
+          : null;
+
+        if (!product) {
+          continue;
+        }
+      }
+
+      storeSubtotal += getOrderItemSubtotal(item);
+      items.push(buildStoreOrderItem(item, product, store));
+    }
+
+    if (items.length === 0) {
+      continue;
+    }
+
+    storeOrders.push({
+      _id: order._id,
+      customerName:
+        typeof order.deliveryInfo?.customerName === "string"
+          ? order.deliveryInfo.customerName
+          : null,
+      createdAt: order.createdAt ?? null,
+      items,
+      storeSubtotal: roundCurrency(storeSubtotal),
+      paymentStatus: order.paymentStatus ?? null,
+      orderStatus: order.orderStatus ?? null,
+    });
+  }
+
+  const total = storeOrders.length;
+  const totalPages = Math.ceil(total / pageLimit);
+  const skip = (currentPage - 1) * pageLimit;
+
+  return {
+    orders: storeOrders.slice(skip, skip + pageLimit),
+    pagination: {
+      page: currentPage,
+      limit: pageLimit,
+      total,
+      totalPages,
+      hasNextPage: currentPage < totalPages,
+      hasPreviousPage: currentPage > 1,
+    },
+  };
 }
 
 export async function cancelCustomerOrder({

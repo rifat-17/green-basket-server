@@ -26,7 +26,7 @@ function createHttpError(statusCode, message) {
   return error;
 }
 
-async function resolveManagerActiveStore(managerIdInput) {
+export async function resolveManagerActiveStore(managerIdInput) {
   if (typeof managerIdInput !== "string" || !ObjectId.isValid(managerIdInput)) {
     throw createHttpError(409, "No active store is assigned to this manager");
   }

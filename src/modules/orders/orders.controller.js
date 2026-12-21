@@ -3,6 +3,7 @@ import {
   createOrder,
   getCustomerOrders,
   getCustomerOrderStatus,
+  getStoreOrders,
 } from "./orders.service.js";
 
 export async function createOrderHandler(req, res, next) {
@@ -30,6 +31,24 @@ export async function getCustomerOrdersHandler(req, res, next) {
       success: true,
       message: "Orders retrieved successfully",
       data: orders,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getStoreOrdersHandler(req, res, next) {
+  try {
+    const { orders, pagination } = await getStoreOrders({
+      managerId: req.user.id,
+      page: req.query?.page,
+      limit: req.query?.limit,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Store orders fetched successfully",
+      data: { orders, pagination },
     });
   } catch (error) {
     next(error);
