@@ -7,7 +7,12 @@ import { getStoresCollection } from "./stores.model.js";
 import {
   validateIsActive,
   validateManagerId,
+  validateStoreAddress,
+  validateStoreContactNumber,
+  validateStoreDescription,
+  validateStoreEmail,
   validateStoreId,
+  validateStoreLogo,
   validateStoreName,
 } from "./stores.validation.js";
 
@@ -72,9 +77,23 @@ async function handleDuplicateManagerError(error) {
   throw error;
 }
 
-export async function createStore({ name, managerId, isActive } = {}) {
+export async function createStore({
+  name,
+  managerId,
+  isActive,
+  description,
+  logo,
+  address,
+  contactNumber,
+  email,
+} = {}) {
   const normalizedName = validateStoreName(name);
   const active = validateIsActive(isActive);
+  const normalizedDescription = validateStoreDescription(description);
+  const normalizedLogo = validateStoreLogo(logo);
+  const normalizedAddress = validateStoreAddress(address);
+  const normalizedContactNumber = validateStoreContactNumber(contactNumber);
+  const normalizedEmail = validateStoreEmail(email);
 
   let normalizedManagerId = null;
 
@@ -86,6 +105,11 @@ export async function createStore({ name, managerId, isActive } = {}) {
   const now = new Date();
   const store = {
     name: normalizedName,
+    description: normalizedDescription,
+    logo: normalizedLogo,
+    address: normalizedAddress,
+    contactNumber: normalizedContactNumber,
+    email: normalizedEmail,
     managerId: normalizedManagerId,
     isActive: active,
     createdAt: now,
@@ -141,6 +165,11 @@ function formatAdminStore(doc) {
     id: String(doc._id),
     _id: String(doc._id),
     name: doc.name ?? null,
+    description: doc.description ?? null,
+    logo: doc.logo ?? null,
+    address: doc.address ?? null,
+    contactNumber: doc.contactNumber ?? null,
+    email: doc.email ?? null,
     isActive: typeof doc.isActive === "boolean" ? doc.isActive : true,
     managerId: doc.managerId ? String(doc.managerId) : null,
     manager: manager

@@ -342,3 +342,101 @@ test("unique partial index blocks duplicate ObjectId managerId at database level
     (error) => error?.code === 11000
   );
 });
+
+test("ADMIN creates a store with valid optional metadata fields and normalized email", async () => {
+  const { status, payload } = await adminCreateStore({
+    name: "  Organic Valley Market  ",
+    description: "  Fresh local produce and pantry staples.  ",
+    logo: "  https://example.com/images/organic-valley.png  ",
+    address: "  123 Orchard Lane, Austin, TX  ",
+    contactNumber: "  +1 (512) 555-0199  ",
+    email: "  Hello@OrganicValley.TEST  ",
+  });
+
+  assert.equal(status, 201);
+  assert.equal(payload.data.name, "Organic Valley Market");
+  assert.equal(payload.data.description, "Fresh local produce and pantry staples.");
+  assert.equal(payload.data.logo, "https://example.com/images/organic-valley.png");
+  assert.equal(payload.data.address, "123 Orchard Lane, Austin, TX");
+  assert.equal(payload.data.contactNumber, "+1 (512) 555-0199");
+  assert.equal(payload.data.email, "hello@organicvalley.test");
+
+  const relativeLogoStore = await adminCreateStore({
+    name: "Relative Logo Store",
+    logo: "/images/store-logo.webp",
+  });
+  assert.equal(relativeLogoStore.status, 201);
+  assert.equal(relativeLogoStore.payload.data.logo, "/images/store-logo.webp");
+});
+
+test("omitted or whitespace optional store fields normalize to null", async () => {
+  const { status, payload } = await adminCreateStore({
+    name: "Normalized Defaults Store",
+    description: "   ",
+    logo: "",
+    address: "   ",
+    contactNumber: "  ",
+    email: "",
+  });
+
+  assert.equal(status, 201);
+  assert.equal(payload.data.description, null);
+  assert.equal(payload.data.logo, null);
+  assert.equal(payload.data.address, null);
+  assert.equal(payload.data.contactNumber, null);
+  assert.equal(payload.data.email, null);
+
+  const stored = await db.collection("stores").findOne({ _id: new ObjectId(payload.data._id) });
+  assert.equal(stored.description, null);
+  assert.equal(stored.logo, null);
+  assert.equal(stored.address, null);
+  assert.equal(stored.contactNumber, null);
+  assert.equal(stored.email, null);
+});
+
+test("POST /stores rejects invalid optional store metadata values", async () => {
+  const cases = [
+    { name: "Bad Desc", description: "a".repeat(1001) },
+    { name: "Bad Desc Type", description: 123 },
+    { name: "Bad Logo", logo: "not-a-url" },
+    { name: "Bad Logo Protocol", logo: "javascript:alert(1)" },
+    { name: "Bad Logo Relative", logo: "//evil.example/logo.png" },
+    { name: "Bad Address", address: "b".repeat(301) },
+    { name: "Bad Phone Chars", contactNumber: "abc-123" },
+    { name: "Bad Phone Digits", contactNumber: "123" },
+    { name: "Bad Email", email: "not-an-email" },
+  ];
+
+  for (const body of cases) {
+    const res = await adminCreateStore(body);
+    assert.equal(res.status, 400, `Expected 400 for ${body.name}`);
+    assert.equal(res.payload.success, false);
+  }
+});
+
+test("GET /stores/admin returns null for new fields on legacy store records", async () => {
+  const now = new Date();
+  const inserted = await db.collection("stores").insertOne({
+    name: "Legacy Store Record",
+    managerId: null,
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  createdStoreIds.push(String(inserted.insertedId));
+
+  const { status, payload } = await request("/api/v1/stores/admin", {
+    token: tokens.ADMIN,
+  });
+
+  assert.equal(status, 200);
+  const legacyStore = payload.data.find(
+    (item) => item._id === String(inserted.insertedId)
+  );
+  assert.ok(legacyStore);
+  assert.equal(legacyStore.description, null);
+  assert.equal(legacyStore.logo, null);
+  assert.equal(legacyStore.address, null);
+  assert.equal(legacyStore.contactNumber, null);
+  assert.equal(legacyStore.email, null);
+});
