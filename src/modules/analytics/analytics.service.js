@@ -129,9 +129,15 @@ function buildStoreStatusExpression(storeIdString) {
       },
       in: {
         $cond: [
-          { $eq: [{ $type: "$$storeStatus" }, "string"] },
-          "$$storeStatus",
-          { $ifNull: ["$orderStatus", null] },
+          { $eq: ["$orderStatus", ORDER_STATUS.CANCELLED] },
+          ORDER_STATUS.CANCELLED,
+          {
+            $cond: [
+              { $eq: [{ $type: "$$storeStatus" }, "string"] },
+              "$$storeStatus",
+              { $ifNull: ["$orderStatus", null] },
+            ],
+          },
         ],
       },
     },

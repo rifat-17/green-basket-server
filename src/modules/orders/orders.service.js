@@ -586,9 +586,11 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
         ? order.storeStatuses
         : null;
     const storeOrderStatus =
-      storeStatuses && typeof storeStatuses[storeIdString] === "string"
-        ? storeStatuses[storeIdString]
-        : order.orderStatus ?? null;
+      order.orderStatus === ORDER_STATUS.CANCELLED
+        ? ORDER_STATUS.CANCELLED
+        : storeStatuses && typeof storeStatuses[storeIdString] === "string"
+          ? storeStatuses[storeIdString]
+          : order.orderStatus ?? null;
 
     storeOrders.push({
       _id: order._id,
@@ -854,6 +856,20 @@ export async function cancelCustomerOrder({
   }
 
   const now = new Date();
+  const existingStoreStatuses =
+    order.storeStatuses &&
+    typeof order.storeStatuses === "object" &&
+    !Array.isArray(order.storeStatuses)
+      ? order.storeStatuses
+      : null;
+  const cancelledStoreStatuses = existingStoreStatuses
+    ? Object.fromEntries(
+        Object.keys(existingStoreStatuses).map((storeId) => [
+          storeId,
+          ORDER_STATUS.CANCELLED,
+        ])
+      )
+    : null;
   const updatedOrder = await ordersCollection.findOneAndUpdate(
     {
       _id: orderId,
@@ -864,6 +880,9 @@ export async function cancelCustomerOrder({
     {
       $set: {
         orderStatus: ORDER_STATUS.CANCELLED,
+        ...(cancelledStoreStatuses
+          ? { storeStatuses: cancelledStoreStatuses }
+          : {}),
         updatedAt: now,
       },
     },

@@ -326,3 +326,79 @@ test("rejects concurrent cancellation attempts with exactly one success", async 
   const thirdAttempt = await cancelOrder(String(orderId), tokens.customerA);
   assert.equal(thirdAttempt.status, 409);
 });
+
+test("cancels a single-store order and marks its store status CANCELLED", async () => {
+  const storeId = new ObjectId();
+  const orderId = await insertOrder({
+    storeStatuses: { [String(storeId)]: "PENDING" },
+  });
+
+  const { status, payload } = await cancelOrder(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.data.orderStatus, "CANCELLED");
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [String(storeId)]: "CANCELLED",
+  });
+});
+
+test("cancels a mixed-store order and marks every store status CANCELLED", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const orderId = await insertOrder({
+    storeStatuses: {
+      [String(storeAId)]: "PENDING",
+      [String(storeBId)]: "PENDING",
+    },
+  });
+
+  const { status, payload } = await cancelOrder(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.data.orderStatus, "CANCELLED");
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [String(storeAId)]: "CANCELLED",
+    [String(storeBId)]: "CANCELLED",
+  });
+});
+
+test("cancels a partially progressed mixed-store order including __unresolved__", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const orderId = await insertOrder({
+    storeStatuses: {
+      [String(storeAId)]: "PROCESSING",
+      [String(storeBId)]: "PENDING",
+      __unresolved__: "PENDING",
+    },
+  });
+
+  const { status, payload } = await cancelOrder(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.data.orderStatus, "CANCELLED");
+  assert.equal(payload.data.paymentStatus, "UNPAID");
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [String(storeAId)]: "CANCELLED",
+    [String(storeBId)]: "CANCELLED",
+    __unresolved__: "CANCELLED",
+  });
+});

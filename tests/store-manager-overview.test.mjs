@@ -481,3 +481,87 @@ test("requires authentication, STORE_MANAGER role, and an active assigned store"
     assert.equal(missingStore.payload.success, false);
   }
 });
+
+test("shows CANCELLED after customer cancellation and ignores stale storeStatuses in analytics", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+  const doc = buildOrder({
+    items: [
+      snapshotItem(products.A1, stores.STORE_A, 2),
+      snapshotItem(products.B1, stores.STORE_B, 1),
+    ],
+    totalAmount: 103,
+    createdAt: new Date("2026-03-20T10:00:00.000Z"),
+    orderStatus: "PENDING",
+    paymentStatus: "UNPAID",
+    storeStatuses: {
+      [storeAKey]: "PROCESSING",
+      [storeBKey]: "PENDING",
+    },
+  });
+
+  const result = await db.collection("orders").insertOne(doc);
+  createdOrderIds.push(result.insertedId);
+
+  const cancelResponse = await fetch(
+    `${apiBaseUrl}/api/v1/orders/${result.insertedId}/cancel`,
+    {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${tokens.CUSTOMER}` },
+    }
+  );
+  assert.equal(cancelResponse.status, 200);
+
+  const savedOrder = await db
+    .collection("orders")
+    .findOne({ _id: result.insertedId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [storeAKey]: "CANCELLED",
+    [storeBKey]: "CANCELLED",
+  });
+
+  for (const token of [tokens.MANAGER_A, tokens.MANAGER_B]) {
+    const { status, payload } = await getOverview(token);
+    assert.equal(status, 200);
+
+    const recentOrder = payload.data.recentOrders.find(
+      (order) => order._id === String(result.insertedId)
+    );
+    assert.ok(recentOrder);
+    assert.equal(recentOrder.orderStatus, "CANCELLED");
+  }
+
+  // Simulate legacy/stale per-store statuses on an overall cancelled paid order.
+  await db.collection("orders").updateOne(
+    { _id: result.insertedId },
+    {
+      $set: {
+        orderStatus: "CANCELLED",
+        paymentStatus: "PAID",
+        storeStatuses: {
+          [storeAKey]: "PROCESSING",
+          [storeBKey]: "PENDING",
+        },
+      },
+    }
+  );
+
+  const overviewA = await getOverview(tokens.MANAGER_A);
+  assert.equal(overviewA.status, 200);
+  const staleA = overviewA.payload.data.recentOrders.find(
+    (order) => order._id === String(result.insertedId)
+  );
+  assert.ok(staleA);
+  assert.equal(staleA.orderStatus, "CANCELLED");
+  assert.equal(overviewA.payload.data.totalSales, 22);
+
+  const overviewB = await getOverview(tokens.MANAGER_B);
+  assert.equal(overviewB.status, 200);
+  const staleB = overviewB.payload.data.recentOrders.find(
+    (order) => order._id === String(result.insertedId)
+  );
+  assert.ok(staleB);
+  assert.equal(staleB.orderStatus, "CANCELLED");
+  assert.equal(overviewB.payload.data.totalSales, 113);
+});

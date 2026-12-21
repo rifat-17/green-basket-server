@@ -470,3 +470,84 @@ test("handles missing or inactive assigned stores safely", async () => {
     assert.match(payload.message, /active store/i);
   }
 });
+
+test("shows CANCELLED after customer cancellation and ignores stale storeStatuses", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+  const doc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-20T10:00:00.000Z"),
+    totalAmount: 103,
+    items: [
+      {
+        productId: products.A1._id,
+        name: "Organic Apples",
+        storeId: stores.STORE_A._id,
+        storeName: stores.STORE_A.name,
+        price: 2,
+        quantity: 2,
+        subtotal: 4,
+      },
+      {
+        productId: products.B1._id,
+        name: "Baker Bread",
+        storeId: stores.STORE_B._id,
+        storeName: stores.STORE_B.name,
+        price: 99,
+        quantity: 1,
+        subtotal: 99,
+      },
+    ],
+    orderStatus: "PENDING",
+    paymentStatus: "UNPAID",
+    storeStatuses: {
+      [storeAKey]: "PROCESSING",
+      [storeBKey]: "PENDING",
+    },
+  });
+
+  const result = await db.collection("orders").insertOne(doc);
+  createdOrderIds.push(result.insertedId);
+
+  const cancelResponse = await fetch(
+    `${apiBaseUrl}/api/v1/orders/${result.insertedId}/cancel`,
+    {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${tokens.CUSTOMER}` },
+    }
+  );
+  assert.equal(cancelResponse.status, 200);
+
+  const savedOrder = await db
+    .collection("orders")
+    .findOne({ _id: result.insertedId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [storeAKey]: "CANCELLED",
+    [storeBKey]: "CANCELLED",
+  });
+
+  // Simulate legacy/stale per-store statuses on an overall cancelled order.
+  await db.collection("orders").updateOne(
+    { _id: result.insertedId },
+    {
+      $set: {
+        storeStatuses: {
+          [storeAKey]: "PROCESSING",
+          [storeBKey]: "PENDING",
+        },
+      },
+    }
+  );
+
+  for (const token of [tokens.MANAGER_A, tokens.MANAGER_B]) {
+    const { status, payload } = await getStoreOrders(token);
+    assert.equal(status, 200);
+
+    const order = payload.data.orders.find(
+      (entry) => entry._id === String(result.insertedId)
+    );
+    assert.ok(order);
+    assert.equal(order.orderStatus, "CANCELLED");
+  }
+});
