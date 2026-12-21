@@ -93,7 +93,7 @@ async function findUserById(userId) {
     : { _id: userId };
 
   return db.collection("user").findOne(filter, {
-    projection: { name: 1, email: 1, image: 1, role: 1 },
+    projection: { name: 1, email: 1, image: 1, role: 1, isActive: 1 },
   });
 }
 
@@ -142,12 +142,20 @@ export async function verifyToken(req, res, next) {
       throw createHttpError(401, "Invalid or expired token");
     }
 
+    const role = normalizeRole(user.role);
+    const isActive = typeof user.isActive === "boolean" ? user.isActive : true;
+
+    if (role === "STORE_MANAGER" && !isActive) {
+      throw createHttpError(403, "Your store manager account is inactive");
+    }
+
     req.user = {
       id: String(user._id),
       name: user.name ?? null,
       email: user.email ?? null,
       image: user.image ?? null,
-      role: normalizeRole(user.role),
+      role,
+      isActive,
     };
 
     next();

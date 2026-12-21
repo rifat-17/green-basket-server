@@ -242,3 +242,75 @@ test("403 body follows the existing error convention", async () => {
     message: "You do not have permission to access this resource",
   });
 });
+
+test("verifyToken allows active and legacy STORE_MANAGER accounts and rejects inactive ones with 403", async () => {
+  const now = new Date();
+  const extraUsers = [
+    {
+      name: "Authz Active Manager",
+      email: `${TEST_EMAIL_PREFIX}active-manager-${Date.now()}@example.test`,
+      emailVerified: false,
+      role: "STORE_MANAGER",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      name: "Authz Inactive Manager",
+      email: `${TEST_EMAIL_PREFIX}inactive-manager-${Date.now()}@example.test`,
+      emailVerified: false,
+      role: "STORE_MANAGER",
+      isActive: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      name: "Authz Legacy Manager",
+      email: `${TEST_EMAIL_PREFIX}legacy-manager-${Date.now()}@example.test`,
+      emailVerified: false,
+      role: "STORE_MANAGER",
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      name: "Authz Inactive Customer",
+      email: `${TEST_EMAIL_PREFIX}inactive-customer-${Date.now()}@example.test`,
+      emailVerified: false,
+      role: "CUSTOMER",
+      isActive: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const inserted = await db.collection("user").insertMany(extraUsers);
+  const [activeId, inactiveId, legacyId, inactiveCustomerId] = Object.values(
+    inserted.insertedIds
+  );
+
+  try {
+    const activeToken = await signToken(String(activeId));
+    const inactiveToken = await signToken(String(inactiveId));
+    const legacyToken = await signToken(String(legacyId));
+    const inactiveCustomerToken = await signToken(String(inactiveCustomerId));
+
+    const activeRes = await request("/test/store-manager", { token: activeToken });
+    assert.equal(activeRes.status, 200);
+
+    const legacyRes = await request("/test/store-manager", { token: legacyToken });
+    assert.equal(legacyRes.status, 200);
+
+    const inactiveRes = await request("/test/store-manager", { token: inactiveToken });
+    assert.equal(inactiveRes.status, 403);
+    assert.equal(inactiveRes.payload?.success, false);
+
+    const inactiveCustomerRes = await request("/test/customer", {
+      token: inactiveCustomerToken,
+    });
+    assert.equal(inactiveCustomerRes.status, 200);
+  } finally {
+    await db.collection("user").deleteMany({
+      _id: { $in: [activeId, inactiveId, legacyId, inactiveCustomerId] },
+    });
+  }
+});
