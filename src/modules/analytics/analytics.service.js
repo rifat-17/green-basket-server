@@ -14,6 +14,28 @@ import {
   RECENT_ORDERS_LIMIT,
 } from "./analytics.constant.js";
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const DAILY_SALES_DAYS = 7;
+
+function formatUtcDateKey(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function buildDailySalesWindow(referenceDate = new Date()) {
+  const todayUtcMs = Date.UTC(
+    referenceDate.getUTCFullYear(),
+    referenceDate.getUTCMonth(),
+    referenceDate.getUTCDate()
+  );
+  const windowStart = new Date(todayUtcMs - (DAILY_SALES_DAYS - 1) * MS_PER_DAY);
+  const windowEnd = new Date(todayUtcMs + MS_PER_DAY);
+  const dateKeys = Array.from({ length: DAILY_SALES_DAYS }, (_, index) =>
+    formatUtcDateKey(new Date(windowStart.getTime() + index * MS_PER_DAY))
+  );
+
+  return { windowStart, windowEnd, dateKeys };
+}
+
 function roundCurrency(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -207,8 +229,10 @@ function formatRecentOrder(order, store) {
   };
 }
 
-async function getStoreOrderOverview(store) {
+async function getStoreOrderOverview(store, referenceDate = new Date()) {
   const storeIdString = String(store._id);
+  const { windowStart, windowEnd, dateKeys } =
+    buildDailySalesWindow(referenceDate);
   const storeProducts = await getProductsCollection()
     .find(
       { storeId: { $in: [store._id, storeIdString] } },
@@ -323,6 +347,37 @@ async function getStoreOrderOverview(store) {
               },
             },
           ],
+          dailySales: [
+            {
+              $match: {
+                createdAt: { $gte: windowStart, $lt: windowEnd },
+                paymentStatus: PAYMENT_STATUS.PAID,
+                storeStatus: { $ne: ORDER_STATUS.CANCELLED },
+              },
+            },
+            {
+              $group: {
+                _id: {
+                  $dateToString: {
+                    format: "%Y-%m-%d",
+                    date: "$createdAt",
+                    timezone: "UTC",
+                  },
+                },
+                sales: { $sum: "$storeSubtotal" },
+                orders: { $sum: 1 },
+              },
+            },
+            { $sort: { _id: 1 } },
+          ],
+          statusBreakdown: [
+            {
+              $group: {
+                _id: "$storeStatus",
+                count: { $sum: 1 },
+              },
+            },
+          ],
         },
       },
     ])
@@ -332,6 +387,24 @@ async function getStoreOrderOverview(store) {
   const recentOrders = (result?.recentOrders ?? []).map((order) =>
     formatRecentOrder(order, store)
   );
+  const dailySalesMap = new Map(
+    (result?.dailySales ?? []).map((entry) => [entry._id, entry])
+  );
+  const dailySales = dateKeys.map((date) => {
+    const entry = dailySalesMap.get(date);
+    return {
+      date,
+      sales: roundCurrency(Number(entry?.sales) || 0),
+      orders: entry?.orders ?? 0,
+    };
+  });
+  const statusCountMap = new Map(
+    (result?.statusBreakdown ?? []).map((entry) => [entry._id, entry.count])
+  );
+  const orderStatusBreakdown = Object.values(ORDER_STATUS).map((status) => ({
+    status,
+    count: statusCountMap.get(status) ?? 0,
+  }));
 
   return {
     totalOrders: stats.totalOrders ?? 0,
@@ -339,14 +412,16 @@ async function getStoreOrderOverview(store) {
     completedOrders: stats.completedOrders ?? 0,
     totalSales: roundCurrency(Number(stats.totalSales) || 0),
     recentOrders,
+    dailySales,
+    orderStatusBreakdown,
   };
 }
 
-export async function getStoreManagerOverview({ managerId } = {}) {
+export async function getStoreManagerOverview({ managerId, referenceDate } = {}) {
   const store = await resolveManagerActiveStore(managerId);
   const [productStats, orderOverview] = await Promise.all([
     getStoreProductStats(store),
-    getStoreOrderOverview(store),
+    getStoreOrderOverview(store, referenceDate),
   ]);
 
   const stats = {
@@ -358,9 +433,15 @@ export async function getStoreManagerOverview({ managerId } = {}) {
   };
 
   return {
+    store: {
+      id: String(store._id),
+      name: store.name ?? null,
+    },
     ...stats,
     stats,
     recentOrders: orderOverview.recentOrders,
+    dailySales: orderOverview.dailySales,
+    orderStatusBreakdown: orderOverview.orderStatusBreakdown,
   };
 }
 

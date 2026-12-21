@@ -565,3 +565,155 @@ test("shows CANCELLED after customer cancellation and ignores stale storeStatuse
   assert.equal(staleB.orderStatus, "CANCELLED");
   assert.equal(overviewB.payload.data.totalSales, 113);
 });
+
+test("includes assigned store info, zero-filled orderStatusBreakdown, and zeroed dailySales for empty store", async () => {
+  const { status, payload } = await getOverview(tokens.MANAGER_EMPTY);
+  assert.equal(status, 200);
+
+  const data = payload.data;
+  assert.deepEqual(data.store, {
+    id: String(stores.STORE_EMPTY._id),
+    name: stores.STORE_EMPTY.name,
+  });
+
+  assert.equal(data.dailySales.length, 7);
+  for (const day of data.dailySales) {
+    assert.match(day.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(day.sales, 0);
+    assert.equal(day.orders, 0);
+  }
+
+  assert.deepEqual(data.orderStatusBreakdown, [
+    { status: "PENDING", count: 0 },
+    { status: "CONFIRMED", count: 0 },
+    { status: "PROCESSING", count: 0 },
+    { status: "READY_FOR_PICKUP", count: 0 },
+    { status: "OUT_FOR_DELIVERY", count: 0 },
+    { status: "DELIVERED", count: 0 },
+    { status: "CANCELLED", count: 0 },
+  ]);
+});
+
+test("aggregates 7-day dailySales boundaries, status breakdown, and store isolation", async () => {
+  const msPerDay = 24 * 60 * 60 * 1000;
+  const now = new Date();
+  const todayUtcMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
+  const sixDaysAgoStart = new Date(todayUtcMs - 6 * msPerDay);
+  const sevenDaysAgoEnd = new Date(todayUtcMs - 6 * msPerDay - 1);
+  const todayMidday = new Date(todayUtcMs + 12 * 60 * 60 * 1000);
+  const tomorrowStart = new Date(todayUtcMs + msPerDay);
+
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+
+  const inserted = await db.collection("orders").insertMany([
+    // Included: exact start of 7-day window (6 days ago 00:00:00.000Z), PAID, CONFIRMED
+    buildOrder({
+      items: [snapshotItem(products.A1, stores.STORE_A, 3)], // 3 * 2 = 6
+      totalAmount: 6,
+      createdAt: sixDaysAgoStart,
+      orderStatus: "CONFIRMED",
+      paymentStatus: "PAID",
+    }),
+    // Excluded from dailySales: 1ms before windowStart
+    buildOrder({
+      items: [snapshotItem(products.A1, stores.STORE_A, 5)], // 10
+      totalAmount: 10,
+      createdAt: sevenDaysAgoEnd,
+      orderStatus: "DELIVERED",
+      paymentStatus: "PAID",
+    }),
+    // Excluded from dailySales: tomorrow 00:00:00.000Z
+    buildOrder({
+      items: [snapshotItem(products.A1, stores.STORE_A, 2)], // 4
+      totalAmount: 4,
+      createdAt: tomorrowStart,
+      orderStatus: "CONFIRMED",
+      paymentStatus: "PAID",
+    }),
+    // Included today: mixed-store PAID order; Store A = 4, Store B = 99
+    buildOrder({
+      items: [
+        snapshotItem(products.A1, stores.STORE_A, 2), // 4
+        snapshotItem(products.B1, stores.STORE_B, 1), // 99
+      ],
+      totalAmount: 103,
+      createdAt: todayMidday,
+      orderStatus: "PENDING",
+      paymentStatus: "PAID",
+      storeStatuses: {
+        [storeAKey]: "OUT_FOR_DELIVERY",
+        [storeBKey]: "PROCESSING",
+      },
+    }),
+    // Excluded from sales: UNPAID today
+    buildOrder({
+      items: [snapshotItem(products.A1, stores.STORE_A, 4)], // 8
+      totalAmount: 8,
+      createdAt: todayMidday,
+      orderStatus: "READY_FOR_PICKUP",
+      paymentStatus: "UNPAID",
+    }),
+    // Excluded from sales: PAID but CANCELLED today
+    buildOrder({
+      items: [snapshotItem(products.A1, stores.STORE_A, 1)], // 2
+      totalAmount: 2,
+      createdAt: todayMidday,
+      orderStatus: "CANCELLED",
+      paymentStatus: "PAID",
+    }),
+  ]);
+
+  createdOrderIds.push(...Object.values(inserted.insertedIds));
+
+  const overviewA = await getOverview(tokens.MANAGER_A);
+  assert.equal(overviewA.status, 200);
+  const dataA = overviewA.payload.data;
+
+  assert.deepEqual(dataA.store, {
+    id: storeAKey,
+    name: stores.STORE_A.name,
+  });
+
+  const sixDaysAgoKey = sixDaysAgoStart.toISOString().slice(0, 10);
+  const todayKey = todayMidday.toISOString().slice(0, 10);
+  assert.equal(dataA.dailySales.length, 7);
+  assert.equal(dataA.dailySales[0].date, sixDaysAgoKey);
+  assert.equal(dataA.dailySales[0].sales, 6);
+  assert.equal(dataA.dailySales[0].orders, 1);
+  assert.equal(dataA.dailySales[6].date, todayKey);
+  assert.equal(dataA.dailySales[6].sales, 4);
+  assert.equal(dataA.dailySales[6].orders, 1);
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(dataA.dailySales[i].sales, 0);
+    assert.equal(dataA.dailySales[i].orders, 0);
+  }
+
+  const breakdownMapA = new Map(
+    dataA.orderStatusBreakdown.map((entry) => [entry.status, entry.count])
+  );
+  assert.equal(breakdownMapA.get("CONFIRMED"), 2);
+  assert.equal(breakdownMapA.get("OUT_FOR_DELIVERY"), 1);
+  assert.equal(breakdownMapA.get("READY_FOR_PICKUP"), 1);
+  assert.equal(breakdownMapA.get("CANCELLED"), 3);
+
+  const overviewB = await getOverview(tokens.MANAGER_B);
+  assert.equal(overviewB.status, 200);
+  const dataB = overviewB.payload.data;
+  assert.deepEqual(dataB.store, {
+    id: storeBKey,
+    name: stores.STORE_B.name,
+  });
+  assert.equal(dataB.dailySales[0].sales, 0);
+  assert.equal(dataB.dailySales[6].sales, 99);
+  assert.equal(dataB.dailySales[6].orders, 1);
+
+  const breakdownMapB = new Map(
+    dataB.orderStatusBreakdown.map((entry) => [entry.status, entry.count])
+  );
+  assert.equal(breakdownMapB.get("PROCESSING"), 2);
+});
