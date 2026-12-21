@@ -4,7 +4,10 @@ import { ObjectId } from "mongodb";
 import { getCartsCollection } from "../carts/carts.model.js";
 import { resolveUserId } from "../carts/carts.service.js";
 import { getProductsCollection } from "../products/products.model.js";
-import { expireOrderPaymentsAfterCancellation } from "../payments/payments.service.js";
+import {
+  expireOrderPaymentsAfterCancellation,
+  prepareOrderPaymentsForCancellation,
+} from "../payments/payments.service.js";
 import { resolveManagerActiveStore } from "../products/products.service.js";
 import { getStoresCollection } from "../stores/stores.model.js";
 import {
@@ -1105,6 +1108,25 @@ export async function cancelCustomerOrder({
     );
   }
 
+  await prepareOrderPaymentsForCancellation({
+    orderId,
+    order,
+    stripe: stripeInput,
+  });
+
+  const normalizedStripeSessionId =
+    typeof order.stripeSessionId === "string" && order.stripeSessionId.trim()
+      ? order.stripeSessionId.trim()
+      : null;
+  const stripeSessionFilter = normalizedStripeSessionId
+    ? { stripeSessionId: normalizedStripeSessionId }
+    : {
+        $or: [
+          { stripeSessionId: { $exists: false } },
+          { stripeSessionId: null },
+        ],
+      };
+
   const now = new Date();
   const existingStoreStatuses =
     order.storeStatuses &&
@@ -1126,6 +1148,7 @@ export async function cancelCustomerOrder({
       userId,
       orderStatus: ORDER_STATUS.PENDING,
       paymentStatus: PAYMENT_STATUS.UNPAID,
+      ...stripeSessionFilter,
     },
     {
       $set: {
@@ -1148,8 +1171,6 @@ export async function cancelCustomerOrder({
 
   await expireOrderPaymentsAfterCancellation({
     orderId,
-    order: updatedOrder,
-    stripe: stripeInput,
   });
 
   return {

@@ -263,89 +263,158 @@ async function expirePendingClaimsSafely(paymentsCollection, filter) {
   }
 }
 
-async function expireOpenCheckoutSessionSafely({ stripe, sessionId }) {
+async function expireSingleSessionBeforeCancellation({ stripe, sessionId }) {
+  let session;
+
   try {
-    if (!stripe?.checkout?.sessions) {
+    session = await stripe.checkout.sessions.retrieve(sessionId);
+  } catch (error) {
+    if (isStripeResourceMissingError(error)) {
       return;
     }
 
-    let session = { id: sessionId, status: "open" };
+    throw error;
+  }
 
-    if (typeof stripe.checkout.sessions.retrieve === "function") {
-      session = await stripe.checkout.sessions.retrieve(sessionId);
-    }
+  if (!session) {
+    return;
+  }
 
-    if (!session || session.status !== "open") {
-      return;
-    }
+  if (
+    session.payment_status === "paid" ||
+    session.status === "complete"
+  ) {
+    throw createHttpError(
+      409,
+      "Payment has already been completed for this order"
+    );
+  }
 
-    await expireCheckoutSessionIfOpen({ stripe, session });
+  if (session.status === "expired") {
+    return;
+  }
+
+  if (session.status !== "open") {
+    throw createHttpError(
+      502,
+      "Unable to verify Stripe Checkout Session status"
+    );
+  }
+
+  if (typeof stripe?.checkout?.sessions?.expire !== "function") {
+    throw createHttpError(
+      502,
+      "Stripe Checkout Session expiration is unavailable"
+    );
+  }
+
+  try {
+    await stripe.checkout.sessions.expire(session.id);
+    return;
   } catch {
-    // Best-effort expiration must not affect the triggering operation.
+    let refreshedSession;
+
+    try {
+      refreshedSession = await stripe.checkout.sessions.retrieve(session.id);
+    } catch (retrieveError) {
+      if (isStripeResourceMissingError(retrieveError)) {
+        return;
+      }
+
+      throw createHttpError(
+        502,
+        "Unable to confirm Stripe Checkout Session expiration"
+      );
+    }
+
+    if (!refreshedSession) {
+      return;
+    }
+
+    if (
+      refreshedSession.payment_status === "paid" ||
+      refreshedSession.status === "complete"
+    ) {
+      throw createHttpError(
+        409,
+        "Payment has already been completed for this order"
+      );
+    }
+
+    if (refreshedSession.status === "expired") {
+      return;
+    }
+
+    throw createHttpError(
+      502,
+      "Unable to expire active Stripe Checkout Session; please retry"
+    );
+  }
+}
+
+export async function prepareOrderPaymentsForCancellation({
+  orderId,
+  order,
+  stripe: stripeInput,
+} = {}) {
+  const paymentsCollection = getPaymentsCollection();
+  const pendingClaims = await paymentsCollection
+    .find(
+      { orderId, status: PAYMENT_SESSION_STATUS.PENDING },
+      { projection: { _id: 1, stripeSessionId: 1 } }
+    )
+    .toArray();
+
+  const hasUninitializedClaim = pendingClaims.some(
+    (claim) =>
+      typeof claim?.stripeSessionId !== "string" || !claim.stripeSessionId.trim()
+  );
+
+  if (hasUninitializedClaim) {
+    throw createHttpError(
+      409,
+      "Checkout session is currently initializing; please retry"
+    );
+  }
+
+  const sessionIds = new Set();
+
+  if (
+    typeof order?.stripeSessionId === "string" &&
+    order.stripeSessionId.trim()
+  ) {
+    sessionIds.add(order.stripeSessionId.trim());
+  }
+
+  for (const claim of pendingClaims) {
+    if (
+      typeof claim?.stripeSessionId === "string" &&
+      claim.stripeSessionId.trim()
+    ) {
+      sessionIds.add(claim.stripeSessionId.trim());
+    }
+  }
+
+  if (sessionIds.size === 0) {
+    return;
+  }
+
+  const stripe = stripeInput || getStripeClient();
+
+  for (const sessionId of sessionIds) {
+    await expireSingleSessionBeforeCancellation({ stripe, sessionId });
   }
 }
 
 export async function expireOrderPaymentsAfterCancellation({
   orderId,
-  order,
-  stripe: stripeInput,
 } = {}) {
-  try {
-    const paymentsCollection = getPaymentsCollection();
-    let pendingClaims = [];
+  const paymentsCollection = getPaymentsCollection();
 
-    try {
-      pendingClaims = await paymentsCollection
-        .find(
-          { orderId, status: PAYMENT_SESSION_STATUS.PENDING },
-          { projection: { stripeSessionId: 1 } }
-        )
-        .toArray();
-    } catch {
-      pendingClaims = [];
-    }
-
-    const sessionIds = new Set();
-
-    if (
-      typeof order?.stripeSessionId === "string" &&
-      order.stripeSessionId.trim()
-    ) {
-      sessionIds.add(order.stripeSessionId.trim());
-    }
-
-    for (const claim of pendingClaims) {
-      if (
-        typeof claim?.stripeSessionId === "string" &&
-        claim.stripeSessionId.trim()
-      ) {
-        sessionIds.add(claim.stripeSessionId.trim());
-      }
-    }
-
-    await expirePendingClaimsSafely(paymentsCollection, {
-      orderId,
-      status: PAYMENT_SESSION_STATUS.PENDING,
-    });
-
-    if (sessionIds.size === 0) {
-      return;
-    }
-
-    let stripe;
-
-    try {
-      stripe = stripeInput || getStripeClient();
-    } catch {
-      return;
-    }
-
-    for (const sessionId of sessionIds) {
-      await expireOpenCheckoutSessionSafely({ stripe, sessionId });
-    }
-  } catch {
-    // Cancellation stays successful even when payment cleanup fails.
-  }
+  await expirePendingClaimsSafely(paymentsCollection, {
+    orderId,
+    status: PAYMENT_SESSION_STATUS.PENDING,
+  });
 }
 
 async function reuseOpenCheckoutSession({
