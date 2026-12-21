@@ -17,12 +17,6 @@ export function validateOrderStatusTarget(value) {
   const normalized = value.trim().toUpperCase().replace(/[\s-]+/g, "_");
   const validStatuses = Object.values(ORDER_STATUS);
 
-  if (normalized === ORDER_STATUS.CANCELLED) {
-    throw createValidationError(
-      "Cancelled status is handled through the separate cancellation path"
-    );
-  }
-
   if (!validStatuses.includes(normalized)) {
     throw createValidationError("Invalid orderStatus");
   }

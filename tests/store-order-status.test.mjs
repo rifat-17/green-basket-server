@@ -287,7 +287,6 @@ test("supports valid lifecycle transitions and rejects invalid ones", async () =
     [{ orderStatus: "PENDING" }, 409],
     [{ orderStatus: "READY_FOR_PICKUP" }, 409],
     [{ orderStatus: "DELIVERED" }, 409],
-    [{ orderStatus: "CANCELLED" }, 400],
     [{ orderStatus: "NOT_A_STATUS" }, 400],
     [{}, 400],
   ]) {
@@ -603,4 +602,237 @@ test("requires authentication and the STORE_MANAGER role and safely handles miss
 
   const saved = await getOrderFromDb(order._id);
   assert.equal(saved.orderStatus, "PENDING");
+});
+
+test("only lets the assigned manager cancel an order for their own store", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const order = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+  });
+  const orderId = String(order._id);
+
+  const crossManager = await updateOrderStatus(
+    orderId,
+    tokens.MANAGER_B,
+    { orderStatus: "CANCELLED", storeId: storeAKey },
+    `?storeId=${storeAKey}`
+  );
+  assert.equal(crossManager.status, 403);
+  assert.equal(crossManager.payload.success, false);
+
+  for (const token of [tokens.MANAGER_NO_STORE, tokens.MANAGER_INACTIVE_STORE]) {
+    const result = await updateOrderStatus(orderId, token, {
+      orderStatus: "CANCELLED",
+    });
+    assert.equal(result.status, 409);
+    assert.equal(result.payload.success, false);
+    assert.match(result.payload.message, /active store/i);
+  }
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CONFIRMED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.storeStatuses, undefined);
+});
+
+test("cancels a single-store order and preserves payment status", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const originalItems = [itemA1()];
+  const order = await insertOrder({
+    items: originalItems,
+    orderStatus: "PROCESSING",
+    paymentStatus: "PAID",
+    storeStatuses: { [storeAKey]: "PROCESSING" },
+    statusVersion: 2,
+  });
+  const orderId = String(order._id);
+
+  const result = await updateOrderStatus(orderId, tokens.MANAGER_A, {
+    orderStatus: "CANCELLED",
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(result.payload.success, true);
+  assert.equal(result.payload.data.storeId, storeAKey);
+  assert.equal(result.payload.data.orderStatus, "CANCELLED");
+  assert.equal(result.payload.data.overallOrderStatus, "CANCELLED");
+  assert.equal(result.payload.data.paymentStatus, "PAID");
+  assert.equal(result.payload.data.statusVersion, 3);
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CANCELLED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.storeStatuses[storeAKey], "CANCELLED");
+  assert.equal(saved.statusVersion, 3);
+  assert.deepEqual(saved.items, originalItems);
+});
+
+test("cancels only the manager's store in a mixed-store order and preserves other stores", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+  const originalItems = [itemA1(), itemB1()];
+  const order = await insertOrder({
+    items: originalItems,
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    storeStatuses: {
+      [storeAKey]: "PROCESSING",
+      [storeBKey]: "CONFIRMED",
+    },
+    statusVersion: 4,
+  });
+  const orderId = String(order._id);
+
+  const cancelA = await updateOrderStatus(
+    orderId,
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED", storeId: storeBKey, paymentStatus: "UNPAID" },
+    `?storeId=${storeBKey}`
+  );
+  assert.equal(cancelA.status, 200);
+  assert.equal(cancelA.payload.data.storeId, storeAKey);
+  assert.equal(cancelA.payload.data.orderStatus, "CANCELLED");
+  assert.equal(cancelA.payload.data.overallOrderStatus, "CONFIRMED");
+  assert.equal(cancelA.payload.data.paymentStatus, "PAID");
+  assert.equal(cancelA.payload.data.statusVersion, 5);
+
+  let saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CONFIRMED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.storeStatuses[storeAKey], "CANCELLED");
+  assert.equal(saved.storeStatuses[storeBKey], "CONFIRMED");
+  assert.deepEqual(saved.items, originalItems);
+
+  const storeAOrders = await getStoreOrders(tokens.MANAGER_A);
+  const storeBOrders = await getStoreOrders(tokens.MANAGER_B);
+  assert.equal(
+    storeAOrders.payload.data.orders.find((entry) => entry._id === orderId)
+      .orderStatus,
+    "CANCELLED"
+  );
+  assert.equal(
+    storeBOrders.payload.data.orders.find((entry) => entry._id === orderId)
+      .orderStatus,
+    "CONFIRMED"
+  );
+
+  const cancelB = await updateOrderStatus(orderId, tokens.MANAGER_B, {
+    orderStatus: "CANCELLED",
+  });
+  assert.equal(cancelB.status, 200);
+  assert.equal(cancelB.payload.data.orderStatus, "CANCELLED");
+  assert.equal(cancelB.payload.data.overallOrderStatus, "CANCELLED");
+  assert.equal(cancelB.payload.data.paymentStatus, "PAID");
+  assert.equal(cancelB.payload.data.statusVersion, 6);
+
+  saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CANCELLED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.storeStatuses[storeAKey], "CANCELLED");
+  assert.equal(saved.storeStatuses[storeBKey], "CANCELLED");
+  assert.deepEqual(saved.items, originalItems);
+});
+
+test("rejects manager cancellation after delivery or when the store is already cancelled", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const storeBKey = String(stores.STORE_B._id);
+
+  const deliveredOrder = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "DELIVERED",
+    paymentStatus: "PAID",
+    storeStatuses: { [storeAKey]: "DELIVERED" },
+  });
+  const deliveredCancel = await updateOrderStatus(
+    String(deliveredOrder._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+  assert.equal(deliveredCancel.status, 409);
+  assert.match(deliveredCancel.payload.message, /delivered/i);
+
+  let savedDelivered = await getOrderFromDb(deliveredOrder._id);
+  assert.equal(savedDelivered.orderStatus, "DELIVERED");
+  assert.equal(savedDelivered.storeStatuses[storeAKey], "DELIVERED");
+  assert.equal(savedDelivered.paymentStatus, "PAID");
+
+  const mixedDeliveredOrder = await insertOrder({
+    items: [itemA1(), itemB1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    storeStatuses: {
+      [storeAKey]: "DELIVERED",
+      [storeBKey]: "CONFIRMED",
+    },
+  });
+  const mixedDeliveredCancel = await updateOrderStatus(
+    String(mixedDeliveredOrder._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+  assert.equal(mixedDeliveredCancel.status, 409);
+  assert.match(mixedDeliveredCancel.payload.message, /delivered/i);
+
+  const savedMixedDelivered = await getOrderFromDb(mixedDeliveredOrder._id);
+  assert.equal(savedMixedDelivered.orderStatus, "CONFIRMED");
+  assert.equal(savedMixedDelivered.storeStatuses[storeAKey], "DELIVERED");
+  assert.equal(savedMixedDelivered.storeStatuses[storeBKey], "CONFIRMED");
+
+  const mixedOrder = await insertOrder({
+    items: [itemA1(), itemB1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    storeStatuses: {
+      [storeAKey]: "PROCESSING",
+      [storeBKey]: "CONFIRMED",
+    },
+  });
+  const mixOrderId = String(mixedOrder._id);
+  const firstCancel = await updateOrderStatus(mixOrderId, tokens.MANAGER_A, {
+    orderStatus: "CANCELLED",
+  });
+  assert.equal(firstCancel.status, 200);
+
+  const repeatCancel = await updateOrderStatus(mixOrderId, tokens.MANAGER_A, {
+    orderStatus: "CANCELLED",
+  });
+  assert.equal(repeatCancel.status, 409);
+  assert.equal(repeatCancel.payload.success, false);
+
+  const savedMixed = await getOrderFromDb(mixedOrder._id);
+  assert.equal(savedMixed.orderStatus, "CONFIRMED");
+  assert.equal(savedMixed.storeStatuses[storeAKey], "CANCELLED");
+  assert.equal(savedMixed.storeStatuses[storeBKey], "CONFIRMED");
+  assert.equal(savedMixed.paymentStatus, "PAID");
+});
+
+test("prevents concurrent manager cancellations from overwriting each other", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const order = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    storeStatuses: { [storeAKey]: "CONFIRMED" },
+  });
+  const orderId = String(order._id);
+
+  const results = await Promise.all([
+    updateOrderStatus(orderId, tokens.MANAGER_A, {
+      orderStatus: "CANCELLED",
+    }),
+    updateOrderStatus(orderId, tokens.MANAGER_A, {
+      orderStatus: "CANCELLED",
+    }),
+  ]);
+
+  const statuses = results.map((result) => result.status).sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409]);
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CANCELLED");
+  assert.equal(saved.storeStatuses[storeAKey], "CANCELLED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.statusVersion, 1);
 });

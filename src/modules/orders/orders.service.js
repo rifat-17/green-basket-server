@@ -752,6 +752,14 @@ export async function updateStoreOrderStatus({
       ? existingStoreStatuses[storeIdString]
       : order.orderStatus;
 
+  if (
+    targetStatus === ORDER_STATUS.CANCELLED &&
+    (order.orderStatus === ORDER_STATUS.DELIVERED ||
+      currentStoreStatus === ORDER_STATUS.DELIVERED)
+  ) {
+    throw createHttpError(409, "Delivered orders cannot be cancelled");
+  }
+
   validateOrderStatusTransition(currentStoreStatus, targetStatus);
 
   const nextStoreStatuses = { ...existingStoreStatuses };
