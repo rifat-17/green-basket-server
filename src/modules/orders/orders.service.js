@@ -533,6 +533,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
           paymentStatus: 1,
           orderStatus: 1,
           storeStatuses: 1,
+          statusVersion: 1,
         },
       }
     )
@@ -600,6 +601,8 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
       storeSubtotal: roundCurrency(storeSubtotal),
       paymentStatus: order.paymentStatus ?? null,
       orderStatus: storeOrderStatus,
+      statusVersion:
+        typeof order.statusVersion === "number" ? order.statusVersion : 0,
     });
   }
 
@@ -819,6 +822,10 @@ export async function updateStoreOrderStatus({
     overallOrderStatus: updatedOrder.orderStatus,
     paymentStatus: updatedOrder.paymentStatus,
     updatedAt: updatedOrder.updatedAt,
+    statusVersion:
+      typeof updatedOrder.statusVersion === "number"
+        ? updatedOrder.statusVersion
+        : 1,
   };
 }
 
