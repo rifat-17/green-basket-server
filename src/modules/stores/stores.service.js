@@ -28,7 +28,7 @@ function normalizeRole(value) {
 async function assertAssignableManager(managerId, storeId = null) {
   const manager = await db.collection(USERS_COLLECTION).findOne(
     { _id: managerId },
-    { projection: { _id: 1, role: 1 } }
+    { projection: { _id: 1, role: 1, isActive: 1 } }
   );
 
   if (!manager) {
@@ -37,6 +37,16 @@ async function assertAssignableManager(managerId, storeId = null) {
 
   if (normalizeRole(manager.role) !== STORE_MANAGER_ROLE) {
     throw createHttpError(400, "Target user must have the STORE_MANAGER role");
+  }
+
+  const isActive =
+    typeof manager.isActive === "boolean" ? manager.isActive : true;
+
+  if (!isActive) {
+    throw createHttpError(
+      400,
+      "Inactive store managers cannot be assigned to a store"
+    );
   }
 
   const conflictFilter = { managerId };
@@ -92,7 +102,7 @@ export async function createStore({ name, managerId, isActive } = {}) {
 
 export async function assignManagerToStore(storeIdInput, managerIdInput) {
   const storeId = validateStoreId(storeIdInput);
-  const managerId = validateManagerId(managerIdInput);
+  const managerId = validateManagerId(managerIdInput, { allowNull: true });
 
   const store = await getStoresCollection().findOne(
     { _id: storeId },
@@ -103,7 +113,9 @@ export async function assignManagerToStore(storeIdInput, managerIdInput) {
     throw createHttpError(404, "Store not found");
   }
 
-  await assertAssignableManager(managerId, storeId);
+  if (managerId !== null) {
+    await assertAssignableManager(managerId, storeId);
+  }
 
   try {
     const updatedStore = await getStoresCollection().findOneAndUpdate(
@@ -120,4 +132,81 @@ export async function assignManagerToStore(storeIdInput, managerIdInput) {
   } catch (error) {
     return handleDuplicateManagerError(error);
   }
+}
+
+function formatAdminStore(doc) {
+  const manager = doc.manager ?? null;
+
+  return {
+    id: String(doc._id),
+    _id: String(doc._id),
+    name: doc.name ?? null,
+    isActive: typeof doc.isActive === "boolean" ? doc.isActive : true,
+    managerId: doc.managerId ? String(doc.managerId) : null,
+    manager: manager
+      ? {
+          id: String(manager._id),
+          name: manager.name ?? null,
+          email: manager.email ?? null,
+          phone: manager.phone ?? null,
+          isActive:
+            typeof manager.isActive === "boolean" ? manager.isActive : true,
+        }
+      : null,
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+}
+
+export async function listAdminStores() {
+  const stores = await getStoresCollection()
+    .aggregate([
+      { $sort: { createdAt: -1, _id: -1 } },
+      {
+        $lookup: {
+          from: USERS_COLLECTION,
+          let: { storeManagerId: "$managerId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $ne: ["$$storeManagerId", null] },
+                    {
+                      $or: [
+                        { $eq: ["$_id", "$$storeManagerId"] },
+                        {
+                          $eq: [
+                            { $toString: "$_id" },
+                            { $toString: "$$storeManagerId" },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                _id: 1,
+                name: 1,
+                email: 1,
+                phone: 1,
+                isActive: 1,
+              },
+            },
+          ],
+          as: "manager",
+        },
+      },
+      {
+        $addFields: {
+          manager: { $arrayElemAt: ["$manager", 0] },
+        },
+      },
+    ])
+    .toArray();
+
+  return stores.map(formatAdminStore);
 }

@@ -1,7 +1,22 @@
 import {
   assignManagerToStore,
   createStore,
+  listAdminStores,
 } from "./stores.service.js";
+
+export async function listAdminStoresHandler(req, res, next) {
+  try {
+    const stores = await listAdminStores();
+
+    res.status(200).json({
+      success: true,
+      message: "Stores retrieved successfully",
+      data: stores,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function createStoreHandler(req, res, next) {
   try {
@@ -23,7 +38,10 @@ export async function assignManagerHandler(req, res, next) {
 
     res.status(200).json({
       success: true,
-      message: "Manager assigned to store successfully",
+      message:
+        store.managerId === null
+          ? "Manager unassigned from store successfully"
+          : "Manager assigned to store successfully",
       data: store,
     });
   } catch (error) {

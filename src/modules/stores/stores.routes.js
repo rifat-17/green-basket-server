@@ -4,9 +4,17 @@ import { authorizeRoles, verifyToken } from "../../middlewares/auth.middleware.j
 import {
   assignManagerHandler,
   createStoreHandler,
+  listAdminStoresHandler,
 } from "./stores.controller.js";
 
 const router = Router();
+
+router.get(
+  "/admin",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  listAdminStoresHandler
+);
 
 router.post(
   "/",

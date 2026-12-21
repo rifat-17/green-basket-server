@@ -36,7 +36,11 @@ export function validateStoreId(value) {
   return new ObjectId(value);
 }
 
-export function validateManagerId(value) {
+export function validateManagerId(value, { allowNull = false } = {}) {
+  if (allowNull && value === null) {
+    return null;
+  }
+
   if (typeof value !== "string" || !ObjectId.isValid(value)) {
     throw createValidationError("A valid managerId is required");
   }
