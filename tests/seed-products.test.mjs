@@ -9,9 +9,11 @@ import {
   assertNotProduction,
   buildSeedProductDocument,
   normalizeProductName,
+  resolveSeedBatch,
   SEED_PRODUCTS,
   validateSeedProduct,
 } from "../src/scripts/seed-products.js";
+import { SEED_PRODUCTS_BATCH_2 } from "../src/scripts/seed-products-batch-2.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,12 +31,45 @@ test("normalizeProductName trims and lowercases product names", () => {
 });
 
 test("all SEED_PRODUCTS pass product validation and reference local image files", () => {
-  assert.ok(SEED_PRODUCTS.length > 0);
+  assert.equal(SEED_PRODUCTS.length, 15);
+  assert.equal(SEED_PRODUCTS[0].name, "Fazli Mango");
+  assert.equal(SEED_PRODUCTS[14].name, "Miniket Rice");
 
   for (const seed of SEED_PRODUCTS) {
     const validated = validateSeedProduct(seed);
     assert.equal(validated.name, seed.name);
     assert.ok(validated.imageFile.endsWith(".jpg"));
+  }
+});
+
+test("resolveSeedBatch defaults to batch 1, selects batch 2, and rejects invalid batches", () => {
+  assert.deepEqual(resolveSeedBatch(undefined), { batch: "1", products: SEED_PRODUCTS });
+  assert.deepEqual(resolveSeedBatch(""), { batch: "1", products: SEED_PRODUCTS });
+  assert.deepEqual(resolveSeedBatch("1"), { batch: "1", products: SEED_PRODUCTS });
+  assert.deepEqual(resolveSeedBatch("2"), { batch: "2", products: SEED_PRODUCTS_BATCH_2 });
+  assert.throws(() => resolveSeedBatch("3"), /Invalid SEED_BATCH/i);
+});
+
+test("SEED_PRODUCTS_BATCH_2 has 15 valid products with no name or filename overlap with batch 1", () => {
+  assert.equal(SEED_PRODUCTS_BATCH_2.length, 15);
+
+  const batch1Names = new Set(SEED_PRODUCTS.map((p) => normalizeProductName(p.name)));
+  const batch1Files = new Set(SEED_PRODUCTS.map((p) => p.imageFile));
+  const batch2Names = new Set();
+  const batch2Files = new Set();
+
+  for (const seed of SEED_PRODUCTS_BATCH_2) {
+    const validated = validateSeedProduct(seed);
+    const normalized = normalizeProductName(validated.name);
+
+    assert.equal(batch1Names.has(normalized), false);
+    assert.equal(batch1Files.has(validated.imageFile), false);
+    assert.equal(batch2Names.has(normalized), false);
+    assert.equal(batch2Files.has(validated.imageFile), false);
+    assert.ok(validated.imageFile.endsWith(".jpg"));
+
+    batch2Names.add(normalized);
+    batch2Files.add(validated.imageFile);
   }
 });
 

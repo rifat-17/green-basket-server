@@ -29,6 +29,7 @@ import {
   deleteProductImage,
   uploadProductImage,
 } from "../services/cloudinary.service.js";
+import { SEED_PRODUCTS_BATCH_2 } from "./seed-products-batch-2.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -214,6 +215,20 @@ export function assertNotProduction(nodeEnv = process.env.NODE_ENV) {
   }
 }
 
+export function resolveSeedBatch(batchInput = process.env.SEED_BATCH) {
+  const normalized = String(batchInput ?? "1").trim() || "1";
+
+  if (normalized === "1") {
+    return { batch: "1", products: SEED_PRODUCTS };
+  }
+
+  if (normalized === "2") {
+    return { batch: "2", products: SEED_PRODUCTS_BATCH_2 };
+  }
+
+  throw new Error(`Invalid SEED_BATCH "${normalized}". Supported values: 1, 2.`);
+}
+
 export function normalizeProductName(name) {
   return String(name ?? "").trim().toLowerCase();
 }
@@ -330,7 +345,8 @@ async function cleanupUploadedImage(publicId, productName) {
 async function main() {
   assertNotProduction();
 
-  const validatedSeeds = SEED_PRODUCTS.map(validateSeedProduct);
+  const { batch, products: selectedManifest } = resolveSeedBatch();
+  const validatedSeeds = selectedManifest.map(validateSeedProduct);
   const categoryNames = [...new Set(validatedSeeds.map((item) => item.category))];
 
   await connectToMongoDB();
@@ -396,7 +412,7 @@ async function main() {
   }
 
   console.log(
-    `Product seed finished for ${store.name} (${store._id.toString()}).`
+    `Product seed (batch ${batch}) finished for ${store.name} (${store._id.toString()}).`
   );
   console.log(`Inserted: ${inserted}`);
   console.log(`Skipped (already present): ${skipped}`);
