@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import analyticsRoutes from "../modules/analytics/analytics.routes.js";
 import authRoutes from "../modules/auth/auth.routes.js";
 import cartRoutes from "../modules/carts/carts.routes.js";
 import categoryRoutes from "../modules/categories/categories.routes.js";
@@ -11,6 +12,7 @@ import userRoutes from "../modules/users/users.routes.js";
 
 const router = Router();
 
+router.use("/analytics", analyticsRoutes);
 router.use("/auth", authRoutes);
 router.use("/categories", categoryRoutes);
 router.use("/carts", cartRoutes);
