@@ -334,11 +334,13 @@ test("returns the expected response fields", async () => {
     "paidAt",
     "paymentStatus",
     "storeStatuses",
+    "stripeSessionId",
     "totalAmount",
   ]);
   assert.equal(order._id, String(insertResult.insertedId));
   assert.equal(order.createdAt, createdAt.toISOString());
   assert.equal(order.paidAt, paidAt.toISOString());
+  assert.equal(order.stripeSessionId, "cs_test_secret");
   assert.deepEqual(order.deliveryInfo, {
     customerName: "Customer A",
     contactNumber: "555-0101",
@@ -371,8 +373,27 @@ test("returns the expected response fields", async () => {
       status: "CONFIRMED",
     },
   ]);
-  assert.equal(JSON.stringify(order).includes("cs_test_secret"), false);
   assert.equal(JSON.stringify(order).includes("pi_test_secret"), false);
+
+  const withoutSessionInsert = await db.collection("orders").insertOne(
+    buildOrder({
+      createdAt: new Date("2026-12-20T09:00:00.000Z"),
+      updatedAt: new Date("2026-12-20T09:00:00.000Z"),
+      totalAmount: 5,
+      items: [],
+    })
+  );
+  createdOrderIds.push(withoutSessionInsert.insertedId);
+
+  const { status: listStatus, payload: listPayload } = await fetchOrders(
+    tokens.customerA
+  );
+  assert.equal(listStatus, 200);
+  const withoutSessionOrder = listPayload.data.find(
+    (entry) => String(entry._id) === String(withoutSessionInsert.insertedId)
+  );
+  assert.ok(withoutSessionOrder);
+  assert.equal(withoutSessionOrder.stripeSessionId, null);
 });
 
 test("enriches older order items without storeName from products and keeps snapshot values", async () => {

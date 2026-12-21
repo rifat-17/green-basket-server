@@ -647,6 +647,7 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
           _id: 1,
           createdAt: 1,
           paidAt: 1,
+          stripeSessionId: 1,
           totalAmount: 1,
           paymentStatus: 1,
           orderStatus: 1,
@@ -668,6 +669,11 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
       _id: order._id,
       createdAt: order.createdAt,
       paidAt: order.paidAt ?? null,
+      stripeSessionId:
+        typeof order.stripeSessionId === "string" &&
+        order.stripeSessionId.trim()
+          ? order.stripeSessionId.trim()
+          : null,
       totalAmount: order.totalAmount,
       paymentStatus: order.paymentStatus,
       orderStatus: order.orderStatus,
