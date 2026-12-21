@@ -1,7 +1,48 @@
+import {
+  ORDER_STATUS,
+  ORDER_STATUS_TRANSITIONS,
+} from "./orders.constant.js";
+
 function createValidationError(message) {
   const error = new Error(message);
   error.statusCode = 400;
   return error;
+}
+
+export function validateOrderStatusTarget(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw createValidationError("orderStatus is required");
+  }
+
+  const normalized = value.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const validStatuses = Object.values(ORDER_STATUS);
+
+  if (normalized === ORDER_STATUS.CANCELLED) {
+    throw createValidationError(
+      "Cancelled status is handled through the separate cancellation path"
+    );
+  }
+
+  if (!validStatuses.includes(normalized)) {
+    throw createValidationError("Invalid orderStatus");
+  }
+
+  return normalized;
+}
+
+export function validateOrderStatusTransition(currentStatus, nextStatus) {
+  const allowedTransitions =
+    ORDER_STATUS_TRANSITIONS[currentStatus] ?? [];
+
+  if (!allowedTransitions.includes(nextStatus)) {
+    const error = new Error(
+      `Invalid order status transition from ${currentStatus} to ${nextStatus}`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  return nextStatus;
 }
 
 function validateRequiredString(value, fieldName) {

@@ -14,6 +14,8 @@ import {
  *   items: [{ productId: ObjectId, name: string, price: number, quantity: number, subtotal: number }],
  *   totalAmount: number,
  *   orderStatus: "PENDING",
+ *   storeStatuses: { [storeId]: "PROCESSING" },
+ *   statusVersion: number,
  *   paymentStatus: "UNPAID",
  *   createdAt: Date,
  *   updatedAt: Date

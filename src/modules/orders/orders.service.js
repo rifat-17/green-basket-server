@@ -11,7 +11,22 @@ import {
 } from "../products/products.validation.js";
 import { ORDER_STATUS, PAYMENT_STATUS } from "./orders.constant.js";
 import { getOrdersCollection } from "./orders.model.js";
-import { validateDeliveryInfo } from "./orders.validation.js";
+import {
+  validateDeliveryInfo,
+  validateOrderStatusTarget,
+  validateOrderStatusTransition,
+} from "./orders.validation.js";
+
+const UNRESOLVED_STORE_KEY = "__unresolved__";
+const ORDER_STATUS_PROGRESS = {
+  [ORDER_STATUS.PENDING]: 0,
+  [ORDER_STATUS.CONFIRMED]: 1,
+  [ORDER_STATUS.PROCESSING]: 2,
+  [ORDER_STATUS.READY_FOR_PICKUP]: 3,
+  [ORDER_STATUS.OUT_FOR_DELIVERY]: 4,
+  [ORDER_STATUS.DELIVERED]: 5,
+  [ORDER_STATUS.CANCELLED]: -1,
+};
 
 function createHttpError(statusCode, message) {
   const error = new Error(message);
@@ -517,6 +532,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
           items: 1,
           paymentStatus: 1,
           orderStatus: 1,
+          storeStatuses: 1,
         },
       }
     )
@@ -562,6 +578,17 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
       continue;
     }
 
+    const storeStatuses =
+      order.storeStatuses &&
+      typeof order.storeStatuses === "object" &&
+      !Array.isArray(order.storeStatuses)
+        ? order.storeStatuses
+        : null;
+    const storeOrderStatus =
+      storeStatuses && typeof storeStatuses[storeIdString] === "string"
+        ? storeStatuses[storeIdString]
+        : order.orderStatus ?? null;
+
     storeOrders.push({
       _id: order._id,
       customerName:
@@ -572,7 +599,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
       items,
       storeSubtotal: roundCurrency(storeSubtotal),
       paymentStatus: order.paymentStatus ?? null,
-      orderStatus: order.orderStatus ?? null,
+      orderStatus: storeOrderStatus,
     });
   }
 
@@ -590,6 +617,208 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
       hasNextPage: currentPage < totalPages,
       hasPreviousPage: currentPage > 1,
     },
+  };
+}
+
+function getStatusInput(body) {
+  const safeBody =
+    body && typeof body === "object" && !Array.isArray(body) ? body : {};
+
+  return safeBody.orderStatus ?? safeBody.status;
+}
+
+async function resolveOrderItemStoreIds(items) {
+  const itemList = Array.isArray(items) ? items : [];
+  const productIdsByString = new Map();
+
+  for (const item of itemList) {
+    if (normalizeObjectId(item?.storeId)) {
+      continue;
+    }
+
+    const productId = normalizeObjectId(item?.productId);
+    if (productId) {
+      productIdsByString.set(String(productId), productId);
+    }
+  }
+
+  const productStoreById = new Map();
+
+  if (productIdsByString.size > 0) {
+    const products = await getProductsCollection()
+      .find(
+        { _id: { $in: [...productIdsByString.values()] } },
+        { projection: { _id: 1, storeId: 1 } }
+      )
+      .toArray();
+
+    for (const product of products) {
+      productStoreById.set(
+        String(product._id),
+        normalizeObjectId(product.storeId)
+      );
+    }
+  }
+
+  return itemList.map((item) => {
+    const snapshotStoreId = normalizeObjectId(item?.storeId);
+
+    if (snapshotStoreId) {
+      return snapshotStoreId;
+    }
+
+    const productId = normalizeObjectId(item?.productId);
+    if (!productId) {
+      return null;
+    }
+
+    return productStoreById.get(String(productId)) ?? null;
+  });
+}
+
+function deriveOverallOrderStatus(storeStatuses) {
+  const activeStatuses = Object.values(storeStatuses).filter(
+    (status) =>
+      typeof status === "string" && status !== ORDER_STATUS.CANCELLED
+  );
+
+  if (activeStatuses.length === 0) {
+    return ORDER_STATUS.CANCELLED;
+  }
+
+  if (activeStatuses.every((status) => status === ORDER_STATUS.DELIVERED)) {
+    return ORDER_STATUS.DELIVERED;
+  }
+
+  let leastAdvanced = activeStatuses[0];
+
+  for (const status of activeStatuses.slice(1)) {
+    const progress = ORDER_STATUS_PROGRESS[status] ?? 0;
+    const leastProgress = ORDER_STATUS_PROGRESS[leastAdvanced] ?? 0;
+
+    if (progress < leastProgress) {
+      leastAdvanced = status;
+    }
+  }
+
+  return leastAdvanced;
+}
+
+export async function updateStoreOrderStatus({
+  managerId,
+  orderId: orderIdInput,
+  body = {},
+} = {}) {
+  const orderId = resolveOrderId(orderIdInput);
+  const targetStatus = validateOrderStatusTarget(getStatusInput(body));
+  const store = await resolveManagerActiveStore(managerId);
+  const ordersCollection = getOrdersCollection();
+  const order = await ordersCollection.findOne({ _id: orderId });
+
+  if (!order) {
+    throw createHttpError(404, "Order not found");
+  }
+
+  if (order.orderStatus === ORDER_STATUS.CANCELLED) {
+    throw createHttpError(409, "Cancelled orders cannot be updated");
+  }
+
+  const storeIdString = String(store._id);
+  const itemStoreIds = await resolveOrderItemStoreIds(order.items);
+  const ownsStoreItem = itemStoreIds.some(
+    (itemStoreId) => itemStoreId && itemStoreId.equals(store._id)
+  );
+
+  if (!ownsStoreItem) {
+    throw createHttpError(
+      403,
+      "You do not have permission to update this order"
+    );
+  }
+
+  const existingStoreStatuses =
+    order.storeStatuses &&
+    typeof order.storeStatuses === "object" &&
+    !Array.isArray(order.storeStatuses)
+      ? order.storeStatuses
+      : {};
+  const currentStoreStatus =
+    typeof existingStoreStatuses[storeIdString] === "string"
+      ? existingStoreStatuses[storeIdString]
+      : order.orderStatus;
+
+  validateOrderStatusTransition(currentStoreStatus, targetStatus);
+
+  const nextStoreStatuses = { ...existingStoreStatuses };
+  let hasUnresolvedStore = false;
+
+  for (const itemStoreId of itemStoreIds) {
+    if (itemStoreId) {
+      const key = String(itemStoreId);
+      if (typeof nextStoreStatuses[key] !== "string") {
+        nextStoreStatuses[key] = order.orderStatus;
+      }
+    } else {
+      hasUnresolvedStore = true;
+    }
+  }
+
+  if (typeof nextStoreStatuses[storeIdString] !== "string") {
+    nextStoreStatuses[storeIdString] = order.orderStatus;
+  }
+
+  if (
+    hasUnresolvedStore &&
+    typeof nextStoreStatuses[UNRESOLVED_STORE_KEY] !== "string"
+  ) {
+    nextStoreStatuses[UNRESOLVED_STORE_KEY] = order.orderStatus;
+  }
+
+  nextStoreStatuses[storeIdString] = targetStatus;
+
+  const overallOrderStatus = deriveOverallOrderStatus(nextStoreStatuses);
+  const now = new Date();
+  const versionFilter =
+    order.statusVersion === undefined
+      ? { statusVersion: { $exists: false } }
+      : { statusVersion: order.statusVersion };
+  const paymentStatusFilter =
+    typeof order.paymentStatus === "string"
+      ? { paymentStatus: order.paymentStatus }
+      : {};
+
+  const updatedOrder = await ordersCollection.findOneAndUpdate(
+    {
+      _id: orderId,
+      orderStatus: order.orderStatus,
+      ...paymentStatusFilter,
+      ...versionFilter,
+    },
+    {
+      $set: {
+        storeStatuses: nextStoreStatuses,
+        orderStatus: overallOrderStatus,
+        updatedAt: now,
+      },
+      $inc: { statusVersion: 1 },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!updatedOrder) {
+    throw createHttpError(
+      409,
+      "Order status changed concurrently; please retry"
+    );
+  }
+
+  return {
+    _id: updatedOrder._id,
+    storeId: store._id,
+    orderStatus: targetStatus,
+    overallOrderStatus: updatedOrder.orderStatus,
+    paymentStatus: updatedOrder.paymentStatus,
+    updatedAt: updatedOrder.updatedAt,
   };
 }
 

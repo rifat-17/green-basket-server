@@ -4,6 +4,7 @@ import {
   getCustomerOrders,
   getCustomerOrderStatus,
   getStoreOrders,
+  updateStoreOrderStatus,
 } from "./orders.service.js";
 
 export async function createOrderHandler(req, res, next) {
@@ -49,6 +50,24 @@ export async function getStoreOrdersHandler(req, res, next) {
       success: true,
       message: "Store orders fetched successfully",
       data: { orders, pagination },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateStoreOrderStatusHandler(req, res, next) {
+  try {
+    const order = await updateStoreOrderStatus({
+      managerId: req.user.id,
+      orderId: req.params?.orderId,
+      body: req.body ?? {},
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Order status updated successfully",
+      data: order,
     });
   } catch (error) {
     next(error);

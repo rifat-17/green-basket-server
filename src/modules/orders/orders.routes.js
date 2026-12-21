@@ -7,6 +7,7 @@ import {
   getCustomerOrdersHandler,
   getCustomerOrderStatusHandler,
   getStoreOrdersHandler,
+  updateStoreOrderStatusHandler,
 } from "./orders.controller.js";
 
 const router = Router();
@@ -30,6 +31,13 @@ router.get(
   verifyToken,
   authorizeRoles("STORE_MANAGER"),
   getStoreOrdersHandler
+);
+
+router.patch(
+  "/:orderId/status",
+  verifyToken,
+  authorizeRoles("STORE_MANAGER"),
+  updateStoreOrderStatusHandler
 );
 
 router.patch(
