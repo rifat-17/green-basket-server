@@ -19,7 +19,7 @@ export async function connectToMongoDB() {
   }
 }
 
-export const db = client.db('greenBasket');
+export const db = client.db(process.env.MONGODB_DB_NAME || "greenBasket");
 
 // Call this only when your application terminates
 export async function disconnectFromMongoDB() {

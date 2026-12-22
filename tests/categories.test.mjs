@@ -184,15 +184,17 @@ test("GET /api/v1/categories returns only active categories", async () => {
 });
 
 test("ADMIN creates a category with defaults and timestamps", async () => {
+  const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const expectedSlug = `fresh-produce-${uniqueSuffix}`;
   const { status, payload, body } = await adminCreateCategory({
     name: "  Fresh Produce  ",
-    slug: "  Fresh-Produce  ",
+    slug: `  Fresh-Produce-${uniqueSuffix}  `,
   });
 
   assert.equal(status, 201);
   assert.equal(payload.success, true);
   assert.equal(payload.data.name, "Fresh Produce");
-  assert.equal(payload.data.slug, "fresh-produce");
+  assert.equal(payload.data.slug, expectedSlug);
   assert.equal(payload.data.image, null);
   assert.equal(payload.data.isActive, true);
   assert.ok(payload.data.createdAt);
@@ -201,7 +203,7 @@ test("ADMIN creates a category with defaults and timestamps", async () => {
 
   const stored = await db.collection("categories").findOne({ _id: new ObjectId(payload.data._id) });
   assert.ok(stored);
-  assert.equal(stored.slug, "fresh-produce");
+  assert.equal(stored.slug, expectedSlug);
   assert.ok(stored.createdAt instanceof Date);
   assert.ok(stored.updatedAt instanceof Date);
   assert.ok(body);
