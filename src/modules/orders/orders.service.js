@@ -795,6 +795,7 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
           paidAt: 1,
           stripeSessionId: 1,
           totalAmount: 1,
+          paymentMethod: 1,
           paymentStatus: 1,
           orderStatus: 1,
           deliveryInfo: 1,
@@ -821,6 +822,7 @@ export async function getCustomerOrders({ userId: userIdInput } = {}) {
           ? order.stripeSessionId.trim()
           : null,
       totalAmount: order.totalAmount,
+      paymentMethod: order.paymentMethod ?? null,
       paymentStatus: order.paymentStatus,
       orderStatus: order.orderStatus,
       deliveryInfo:
@@ -1276,13 +1278,20 @@ export async function cancelCustomerOrder({
     throw createHttpError(404, "Order not found");
   }
 
-  if (
-    order.orderStatus !== ORDER_STATUS.PENDING ||
-    order.paymentStatus !== PAYMENT_STATUS.UNPAID
-  ) {
+  const isCashOnDelivery =
+    order.paymentMethod === PAYMENT_METHOD.CASH_ON_DELIVERY;
+  const isUnpaid = order.paymentStatus === PAYMENT_STATUS.UNPAID;
+  const canCancelStripeOrder =
+    order.orderStatus === ORDER_STATUS.PENDING && isUnpaid;
+  const canCancelCashOnDeliveryOrder =
+    isCashOnDelivery &&
+    order.orderStatus === ORDER_STATUS.CONFIRMED &&
+    isUnpaid;
+
+  if (!canCancelStripeOrder && !canCancelCashOnDeliveryOrder) {
     throw createHttpError(
       409,
-      "Only pending unpaid orders can be cancelled"
+      "Only unpaid orders that have not started processing can be cancelled"
     );
   }
 
@@ -1320,12 +1329,19 @@ export async function cancelCustomerOrder({
         ])
       )
     : null;
+  const cancellableOrderStatuses = isCashOnDelivery
+    ? [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED]
+    : [ORDER_STATUS.PENDING];
+  const paymentMethodFilter = isCashOnDelivery
+    ? { paymentMethod: PAYMENT_METHOD.CASH_ON_DELIVERY }
+    : {};
   const updatedOrder = await ordersCollection.findOneAndUpdate(
     {
       _id: orderId,
       userId,
-      orderStatus: ORDER_STATUS.PENDING,
+      orderStatus: { $in: cancellableOrderStatuses },
       paymentStatus: PAYMENT_STATUS.UNPAID,
+      ...paymentMethodFilter,
       ...stripeSessionFilter,
     },
     {
@@ -1373,6 +1389,7 @@ export async function getCustomerOrderStatus({
     {
       projection: {
         _id: 1,
+        paymentMethod: 1,
         paymentStatus: 1,
         orderStatus: 1,
         totalAmount: 1,
@@ -1392,6 +1409,7 @@ export async function getCustomerOrderStatus({
 
   return {
     _id: order._id,
+    paymentMethod: order.paymentMethod ?? null,
     paymentStatus: order.paymentStatus,
     orderStatus: order.orderStatus,
     totalAmount: order.totalAmount,

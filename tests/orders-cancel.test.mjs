@@ -313,6 +313,100 @@ test("rejects cancelling non-pending orders without modifying them", async () =>
   }
 });
 
+test("cancels a confirmed unpaid CASH_ON_DELIVERY order", async () => {
+  const storeAId = new ObjectId();
+  const storeBId = new ObjectId();
+  const previousUpdatedAt = new Date("2026-01-01T00:00:00.000Z");
+  const orderId = await insertOrder({
+    paymentMethod: "CASH_ON_DELIVERY",
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+    storeStatuses: {
+      [String(storeAId)]: "CONFIRMED",
+      [String(storeBId)]: "CONFIRMED",
+    },
+    updatedAt: previousUpdatedAt,
+  });
+
+  const { status, payload } = await cancelOrder(
+    String(orderId),
+    tokens.customerA
+  );
+
+  assert.equal(status, 200);
+  assert.equal(payload.success, true);
+  assert.equal(payload.data.orderStatus, "CANCELLED");
+  assert.equal(payload.data.paymentStatus, "UNPAID");
+
+  const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+  assert.equal(savedOrder.orderStatus, "CANCELLED");
+  assert.equal(savedOrder.paymentStatus, "UNPAID");
+  assert.equal(savedOrder.paymentMethod, "CASH_ON_DELIVERY");
+  assert.deepEqual(savedOrder.storeStatuses, {
+    [String(storeAId)]: "CANCELLED",
+    [String(storeBId)]: "CANCELLED",
+  });
+  assert.ok(savedOrder.updatedAt.getTime() > previousUpdatedAt.getTime());
+});
+
+test("rejects COD cancellation when processing, delivered, cancelled, or paid", async () => {
+  const cases = [
+    { orderStatus: "PROCESSING", paymentStatus: "UNPAID" },
+    { orderStatus: "DELIVERED", paymentStatus: "UNPAID" },
+    { orderStatus: "CANCELLED", paymentStatus: "UNPAID" },
+    { orderStatus: "CONFIRMED", paymentStatus: "PAID" },
+  ];
+
+  for (const overrides of cases) {
+    const orderId = await insertOrder({
+      paymentMethod: "CASH_ON_DELIVERY",
+      ...overrides,
+    });
+    const beforeOrder = await db.collection("orders").findOne({ _id: orderId });
+
+    const { status, payload } = await cancelOrder(
+      String(orderId),
+      tokens.customerA
+    );
+
+    assert.equal(status, 409);
+    assert.equal(payload.success, false);
+
+    const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+    assert.equal(savedOrder.orderStatus, beforeOrder.orderStatus);
+    assert.equal(savedOrder.paymentStatus, beforeOrder.paymentStatus);
+    assert.equal(savedOrder.updatedAt.getTime(), beforeOrder.updatedAt.getTime());
+  }
+});
+
+test("rejects confirmed unpaid STRIPE and legacy orders without paymentMethod", async () => {
+  const stripeOrderId = await insertOrder({
+    paymentMethod: "STRIPE",
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+  });
+  const legacyOrderId = await insertOrder({
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+  });
+
+  for (const orderId of [stripeOrderId, legacyOrderId]) {
+    const beforeOrder = await db.collection("orders").findOne({ _id: orderId });
+    const { status, payload } = await cancelOrder(
+      String(orderId),
+      tokens.customerA
+    );
+
+    assert.equal(status, 409);
+    assert.equal(payload.success, false);
+
+    const savedOrder = await db.collection("orders").findOne({ _id: orderId });
+    assert.equal(savedOrder.orderStatus, "CONFIRMED");
+    assert.equal(savedOrder.paymentStatus, "UNPAID");
+    assert.equal(savedOrder.updatedAt.getTime(), beforeOrder.updatedAt.getTime());
+  }
+});
+
 test("rejects concurrent cancellation attempts with exactly one success", async () => {
   const orderId = await insertOrder();
 

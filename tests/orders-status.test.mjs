@@ -239,11 +239,13 @@ test("returns only allowed order status fields for the owning customer", async (
     "createdAt",
     "orderStatus",
     "paidAt",
+    "paymentMethod",
     "paymentStatus",
     "storeStatuses",
     "totalAmount",
   ]);
   assert.equal(payload.data._id, String(insertResult.insertedId));
+  assert.equal(payload.data.paymentMethod, null);
   assert.equal(payload.data.paymentStatus, "PAID");
   assert.equal(payload.data.orderStatus, "CONFIRMED");
   assert.equal(payload.data.totalAmount, 10);

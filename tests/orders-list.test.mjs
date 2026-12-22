@@ -332,6 +332,7 @@ test("returns the expected response fields", async () => {
     "items",
     "orderStatus",
     "paidAt",
+    "paymentMethod",
     "paymentStatus",
     "storeStatuses",
     "stripeSessionId",
@@ -340,6 +341,7 @@ test("returns the expected response fields", async () => {
   assert.equal(order._id, String(insertResult.insertedId));
   assert.equal(order.createdAt, createdAt.toISOString());
   assert.equal(order.paidAt, paidAt.toISOString());
+  assert.equal(order.paymentMethod, null);
   assert.equal(order.stripeSessionId, "cs_test_secret");
   assert.deepEqual(order.deliveryInfo, {
     customerName: "Customer A",
