@@ -172,6 +172,112 @@ export function validatePaginationLimit(value) {
   return Math.min(limit, MAX_PRODUCTS_LIMIT);
 }
 
+function parseOptionalNonNegativeNumber(value, fieldName) {
+  if (isBlank(value)) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw createValidationError(
+      `${fieldName} must be a finite non-negative number`
+    );
+  }
+
+  const number =
+    typeof value === "number" ? value : Number(value.trim());
+
+  if (!Number.isFinite(number) || number < 0) {
+    throw createValidationError(
+      `${fieldName} must be a finite non-negative number`
+    );
+  }
+
+  return number;
+}
+
+function parseOptionalBooleanQuery(value, fieldName) {
+  if (isBlank(value)) {
+    return undefined;
+  }
+
+  if (typeof value !== "string") {
+    throw createValidationError(`${fieldName} must be "true" or "false"`);
+  }
+
+  const normalized = value.trim();
+
+  if (normalized !== "true" && normalized !== "false") {
+    throw createValidationError(`${fieldName} must be "true" or "false"`);
+  }
+
+  return normalized === "true";
+}
+
+function parseOptionalObjectIdQuery(value, fieldName) {
+  if (isBlank(value)) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" || !ObjectId.isValid(value.trim())) {
+    throw createValidationError(`A valid ${fieldName} is required`);
+  }
+
+  return new ObjectId(value.trim());
+}
+
+export function validateProductListQuery(query = {}) {
+  const safeQuery =
+    query && typeof query === "object" && !Array.isArray(query) ? query : {};
+  const page = validatePaginationPage(safeQuery.page);
+  const limit = validatePaginationLimit(safeQuery.limit);
+
+  let search;
+
+  if (!isBlank(safeQuery.search)) {
+    if (typeof safeQuery.search !== "string") {
+      throw createValidationError("Search must be a string");
+    }
+
+    const trimmedSearch = safeQuery.search.trim();
+    search = trimmedSearch || undefined;
+  }
+
+  const minPrice = parseOptionalNonNegativeNumber(
+    safeQuery.minPrice,
+    "Minimum price"
+  );
+  const maxPrice = parseOptionalNonNegativeNumber(
+    safeQuery.maxPrice,
+    "Maximum price"
+  );
+
+  if (
+    minPrice !== undefined &&
+    maxPrice !== undefined &&
+    minPrice > maxPrice
+  ) {
+    throw createValidationError(
+      "Minimum price must not be greater than maximum price"
+    );
+  }
+
+  const storeId = parseOptionalObjectIdQuery(safeQuery.storeId, "storeId");
+  const availability = parseOptionalBooleanQuery(
+    safeQuery.availability,
+    "Availability"
+  );
+
+  return {
+    search,
+    minPrice,
+    maxPrice,
+    storeId,
+    availability,
+    page,
+    limit,
+  };
+}
+
 export function validateStockQuantity(value) {
   let stockQuantity;
 

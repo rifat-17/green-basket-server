@@ -15,6 +15,7 @@ import {
   validatePrice,
   validateProductDescription,
   validateProductId,
+  validateProductListQuery,
   validateProductName,
   validateStockQuantity,
   validateUnit,
@@ -58,8 +59,102 @@ async function resolveActiveCategory(categoryIdInput) {
   return category;
 }
 
-export async function getShopProducts() {
-  return getProductsCollection().find({}).sort({ createdAt: -1 }).toArray();
+function hasQueryValue(value) {
+  return (
+    value !== undefined &&
+    value !== null &&
+    !(typeof value === "string" && value.trim() === "")
+  );
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export async function getShopProducts(query = {}) {
+  const safeQuery =
+    query && typeof query === "object" && !Array.isArray(query) ? query : {};
+  const {
+    search,
+    minPrice,
+    maxPrice,
+    storeId,
+    availability,
+    page,
+    limit,
+  } = validateProductListQuery(safeQuery);
+  const paginationRequested =
+    hasQueryValue(safeQuery.page) || hasQueryValue(safeQuery.limit);
+  const filter = {};
+
+  if (search) {
+    const searchRegex = new RegExp(escapeRegex(search), "i");
+    filter.$or = [
+      { name: searchRegex },
+      { description: searchRegex },
+      { categoryName: searchRegex },
+      { storeName: searchRegex },
+    ];
+  }
+
+  if (minPrice !== undefined || maxPrice !== undefined) {
+    const effectivePrice = { $ifNull: ["$discountedPrice", "$price"] };
+    const priceConditions = [];
+
+    if (minPrice !== undefined) {
+      priceConditions.push({ $gte: [effectivePrice, minPrice] });
+    }
+
+    if (maxPrice !== undefined) {
+      priceConditions.push({ $lte: [effectivePrice, maxPrice] });
+    }
+
+    filter.$expr =
+      priceConditions.length === 1
+        ? priceConditions[0]
+        : { $and: priceConditions };
+  }
+
+  if (storeId !== undefined) {
+    filter.storeId = storeId;
+  }
+
+  if (availability !== undefined) {
+    filter.availability = availability;
+  }
+
+  const productsCollection = getProductsCollection();
+
+  if (!paginationRequested) {
+    return productsCollection
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .toArray();
+  }
+
+  const skip = (page - 1) * limit;
+  const [products, total] = await Promise.all([
+    productsCollection
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+    productsCollection.countDocuments(filter),
+  ]);
+  const totalPages = Math.ceil(total / limit);
+
+  return {
+    products,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPreviousPage: page > 1,
+    },
+  };
 }
 
 export async function getShopProductById(productIdInput) {

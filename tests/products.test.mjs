@@ -9,6 +9,7 @@ import { ObjectId } from "mongodb";
 
 import app from "../src/app.js";
 import { client, connectToMongoDB, db } from "../src/config/db.js";
+import { MAX_PRODUCTS_LIMIT } from "../src/modules/products/products.constant.js";
 
 const ISSUER = "http://authz-test.local";
 const AUDIENCE = "http://authz-test.local";
@@ -50,6 +51,12 @@ const stores = {};
 const categories = {};
 const createdStoreIds = [];
 const createdCategoryIds = [];
+const shopListing = {
+  marker: "",
+  tokens: {},
+  stores: {},
+  products: {},
+};
 
 let uploadBehavior = "success";
 let uploadCounter = 0;
@@ -104,6 +111,12 @@ async function postProduct(token, fields, { includeImage = true, file } = {}) {
     body: form,
   });
 
+  const payload = await response.json().catch(() => null);
+  return { status: response.status, payload };
+}
+
+async function getPublicProducts(query = "") {
+  const response = await fetch(`${apiBaseUrl}/api/v1/products${query}`);
   const payload = await response.json().catch(() => null);
   return { status: response.status, payload };
 }
@@ -215,6 +228,139 @@ before(async () => {
     const result = await db.collection("categories").insertOne(doc);
     categories[key] = { ...doc, _id: result.insertedId };
     createdCategoryIds.push(result.insertedId);
+  }
+
+  const shopSuffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  shopListing.marker = `shop-list-${shopSuffix}`;
+  shopListing.tokens = {
+    name: `${shopListing.marker} [name]+ (a.b)?`,
+    description: `${shopListing.marker} [description]+ (c.d)?`,
+    category: `${shopListing.marker} [category]+ (e.f)?`,
+    store: `${shopListing.marker} [store]+ (g.h)?`,
+  };
+
+  for (const [key, name] of [
+    ["A", `${shopListing.marker} Alpha Store`],
+    ["B", `${shopListing.marker} Beta Store`],
+    ["C", shopListing.tokens.store],
+  ]) {
+    const doc = {
+      name,
+      managerId: new ObjectId(),
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const result = await db.collection("stores").insertOne(doc);
+    shopListing.stores[key] = { ...doc, _id: result.insertedId };
+    createdStoreIds.push(result.insertedId);
+  }
+
+  const shopBaseTime = Date.UTC(2099, 0, 1, 0, 0, 0);
+  const shopProductDocs = [
+    [
+      "P1",
+      {
+        name: `Carrots ${shopListing.tokens.name}`,
+        description: "Crunchy root vegetable",
+        categoryName: "Vegetables",
+        storeId: shopListing.stores.A._id,
+        storeName: shopListing.stores.A.name,
+        price: 100,
+        discountedPrice: null,
+        stockQuantity: 10,
+        availability: true,
+        createdAt: new Date(shopBaseTime + 1000),
+      },
+    ],
+    [
+      "P2",
+      {
+        name: `${shopListing.marker} Apples`,
+        description: `Sweet orchard fruit ${shopListing.tokens.description}`,
+        categoryName: "Fruits",
+        storeId: shopListing.stores.A._id,
+        storeName: shopListing.stores.A.name,
+        price: 100,
+        discountedPrice: 50,
+        stockQuantity: 4,
+        availability: true,
+        createdAt: new Date(shopBaseTime + 2000),
+      },
+    ],
+    [
+      "P3",
+      {
+        name: `${shopListing.marker} Milk`,
+        description: "Fresh dairy",
+        categoryName: shopListing.tokens.category,
+        storeId: shopListing.stores.B._id,
+        storeName: shopListing.stores.B.name,
+        price: 200,
+        discountedPrice: 150,
+        stockQuantity: 0,
+        availability: false,
+        createdAt: new Date(shopBaseTime + 3000),
+      },
+    ],
+    [
+      "P4",
+      {
+        name: `${shopListing.marker} Bread`,
+        description: "Baked loaf",
+        categoryName: "Bakery",
+        storeId: shopListing.stores.C._id,
+        storeName: shopListing.stores.C.name,
+        price: 80,
+        discountedPrice: null,
+        stockQuantity: 7,
+        availability: true,
+        createdAt: new Date(shopBaseTime + 4000),
+      },
+    ],
+    [
+      "P5",
+      {
+        name: `${shopListing.marker} Eggs`,
+        description: "Free range eggs",
+        categoryName: "Eggs",
+        storeId: shopListing.stores.B._id,
+        storeName: shopListing.stores.B.name,
+        price: 120,
+        discountedPrice: null,
+        stockQuantity: 0,
+        availability: false,
+        createdAt: new Date(shopBaseTime + 5000),
+      },
+    ],
+    [
+      "P6",
+      {
+        name: `${shopListing.marker} Spinach`,
+        description: "Leafy greens",
+        categoryName: "Vegetables",
+        storeId: shopListing.stores.A._id,
+        storeName: shopListing.stores.A.name,
+        price: 140,
+        discountedPrice: 90,
+        stockQuantity: 12,
+        availability: true,
+        createdAt: new Date(shopBaseTime + 6000),
+      },
+    ],
+  ];
+
+  for (const [key, overrides] of shopProductDocs) {
+    const doc = {
+      categoryId: categories.ACTIVE._id,
+      imageUrl: "https://placehold.co/600x400?text=shop-listing-test",
+      imagePublicId: `test-placeholder/${shopListing.marker}-${key}`,
+      unit: "1 kg",
+      updatedAt: overrides.createdAt,
+      ...overrides,
+    };
+    const result = await db.collection("products").insertOne(doc);
+    shopListing.products[key] = { ...doc, _id: result.insertedId };
   }
 
   apiServer = http.createServer(app);
@@ -489,5 +635,281 @@ test("database failure after upload cleans up uploaded image and returns 500", a
     assert.equal(stored, null);
   } finally {
     db.collection = originalCollection;
+  }
+});
+
+test("GET /api/v1/products preserves legacy array response and newest-first ordering", async () => {
+  const { status, payload } = await getPublicProducts();
+
+  assert.equal(status, 200);
+  assert.equal(payload.success, true);
+  assert.equal(payload.message, "Products fetched successfully");
+  assert.ok(Array.isArray(payload.data));
+  assert.equal("pagination" in payload, false);
+
+  const expectedOrder = ["P6", "P5", "P4", "P3", "P2", "P1"].map((key) =>
+    String(shopListing.products[key]._id)
+  );
+
+  assert.deepEqual(
+    payload.data.slice(0, expectedOrder.length).map((product) => String(product._id)),
+    expectedOrder
+  );
+
+  for (let index = 1; index < payload.data.length; index += 1) {
+    assert.ok(
+      new Date(payload.data[index - 1].createdAt) >=
+        new Date(payload.data[index].createdAt),
+      "products should be sorted by createdAt descending"
+    );
+  }
+});
+
+test("GET /api/v1/products searches case-insensitively with escaped regex across supported fields", async () => {
+  const cases = [
+    { field: "name", token: shopListing.tokens.name, key: "P1" },
+    { field: "description", token: shopListing.tokens.description, key: "P2" },
+    { field: "categoryName", token: shopListing.tokens.category, key: "P3" },
+    { field: "storeName", token: shopListing.tokens.store, key: "P4" },
+  ];
+
+  for (const { field, token, key } of cases) {
+    const { status, payload } = await getPublicProducts(
+      `?search=${encodeURIComponent(token.toUpperCase())}`
+    );
+
+    assert.equal(status, 200, `Expected 200 for ${field} search`);
+    assert.ok(Array.isArray(payload.data));
+    assert.equal("pagination" in payload, false);
+    assert.deepEqual(
+      payload.data.map((product) => String(product._id)),
+      [String(shopListing.products[key]._id)],
+      `Expected search to match ${field}`
+    );
+  }
+});
+
+test("GET /api/v1/products filters by effective price using discount when present", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+
+  const midRange = await getPublicProducts(
+    `?search=${markerQuery}&minPrice=60&maxPrice=90`
+  );
+  assert.equal(midRange.status, 200);
+  assert.deepEqual(
+    midRange.payload.data.map((product) => String(product._id)),
+    ["P6", "P4"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const upperRange = await getPublicProducts(
+    `?search=${markerQuery}&minPrice=100&maxPrice=120`
+  );
+  assert.equal(upperRange.status, 200);
+  assert.deepEqual(
+    upperRange.payload.data.map((product) => String(product._id)),
+    ["P5", "P1"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const maxOnly = await getPublicProducts(
+    `?search=${markerQuery}&maxPrice=50`
+  );
+  assert.equal(maxOnly.status, 200);
+  assert.deepEqual(
+    maxOnly.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P2._id)]
+  );
+
+  const minOnly = await getPublicProducts(
+    `?search=${markerQuery}&minPrice=150`
+  );
+  assert.equal(minOnly.status, 200);
+  assert.deepEqual(
+    minOnly.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P3._id)]
+  );
+});
+
+test("GET /api/v1/products filters by exact storeId", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+
+  const storeA = await getPublicProducts(
+    `?search=${markerQuery}&storeId=${shopListing.stores.A._id.toHexString()}`
+  );
+  assert.equal(storeA.status, 200);
+  assert.deepEqual(
+    storeA.payload.data.map((product) => String(product._id)),
+    ["P6", "P2", "P1"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const storeB = await getPublicProducts(
+    `?search=${markerQuery}&storeId=${shopListing.stores.B._id.toHexString()}`
+  );
+  assert.equal(storeB.status, 200);
+  assert.deepEqual(
+    storeB.payload.data.map((product) => String(product._id)),
+    ["P5", "P3"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const missingStore = await getPublicProducts(
+    `?search=${markerQuery}&storeId=${new ObjectId().toHexString()}`
+  );
+  assert.equal(missingStore.status, 200);
+  assert.deepEqual(missingStore.payload.data, []);
+});
+
+test("GET /api/v1/products filters by availability true and false", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+
+  const available = await getPublicProducts(
+    `?search=${markerQuery}&availability=true`
+  );
+  assert.equal(available.status, 200);
+  assert.deepEqual(
+    available.payload.data.map((product) => String(product._id)),
+    ["P6", "P4", "P2", "P1"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const unavailable = await getPublicProducts(
+    `?search=${markerQuery}&availability=false`
+  );
+  assert.equal(unavailable.status, 200);
+  assert.deepEqual(
+    unavailable.payload.data.map((product) => String(product._id)),
+    ["P5", "P3"].map((key) => String(shopListing.products[key]._id))
+  );
+});
+
+test("GET /api/v1/products combines search, store, availability, and price filters", async () => {
+  const { status, payload } = await getPublicProducts(
+    `?search=${encodeURIComponent(shopListing.marker)}` +
+      `&storeId=${shopListing.stores.A._id.toHexString()}` +
+      "&availability=true&minPrice=85&maxPrice=100"
+  );
+
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(payload.data));
+  assert.equal("pagination" in payload, false);
+  assert.deepEqual(
+    payload.data.map((product) => String(product._id)),
+    ["P6", "P1"].map((key) => String(shopListing.products[key]._id))
+  );
+});
+
+test("GET /api/v1/products paginates with defaults, custom limits, maximum limit, and metadata", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const newestFirst = ["P6", "P5", "P4", "P3", "P2", "P1"].map((key) =>
+    String(shopListing.products[key]._id)
+  );
+
+  const pageDefault = await getPublicProducts(
+    `?search=${markerQuery}&page=1`
+  );
+  assert.equal(pageDefault.status, 200);
+  assert.ok(Array.isArray(pageDefault.payload.data));
+  assert.deepEqual(
+    pageDefault.payload.data.map((product) => String(product._id)),
+    newestFirst
+  );
+  assert.deepEqual(pageDefault.payload.pagination, {
+    page: 1,
+    limit: 12,
+    total: 6,
+    totalPages: 1,
+    hasNextPage: false,
+    hasPreviousPage: false,
+  });
+
+  const limitDefault = await getPublicProducts(
+    `?search=${markerQuery}&limit=2`
+  );
+  assert.equal(limitDefault.status, 200);
+  assert.deepEqual(
+    limitDefault.payload.data.map((product) => String(product._id)),
+    newestFirst.slice(0, 2)
+  );
+  assert.deepEqual(limitDefault.payload.pagination, {
+    page: 1,
+    limit: 2,
+    total: 6,
+    totalPages: 3,
+    hasNextPage: true,
+    hasPreviousPage: false,
+  });
+
+  const secondPage = await getPublicProducts(
+    `?search=${markerQuery}&page=2&limit=2`
+  );
+  assert.equal(secondPage.status, 200);
+  assert.deepEqual(
+    secondPage.payload.data.map((product) => String(product._id)),
+    newestFirst.slice(2, 4)
+  );
+  assert.deepEqual(secondPage.payload.pagination, {
+    page: 2,
+    limit: 2,
+    total: 6,
+    totalPages: 3,
+    hasNextPage: true,
+    hasPreviousPage: true,
+  });
+
+  const maxLimit = await getPublicProducts(
+    `?search=${markerQuery}&limit=500`
+  );
+  assert.equal(maxLimit.status, 200);
+  assert.equal(maxLimit.payload.data.length, 6);
+  assert.deepEqual(maxLimit.payload.pagination, {
+    page: 1,
+    limit: MAX_PRODUCTS_LIMIT,
+    total: 6,
+    totalPages: 1,
+    hasNextPage: false,
+    hasPreviousPage: false,
+  });
+});
+
+test("GET /api/v1/products returns empty data and pagination metadata for out-of-range pages", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const { status, payload } = await getPublicProducts(
+    `?search=${markerQuery}&page=4&limit=2`
+  );
+
+  assert.equal(status, 200);
+  assert.deepEqual(payload.data, []);
+  assert.deepEqual(payload.pagination, {
+    page: 4,
+    limit: 2,
+    total: 6,
+    totalPages: 3,
+    hasNextPage: false,
+    hasPreviousPage: true,
+  });
+});
+
+test("GET /api/v1/products rejects invalid query parameters with 400", async () => {
+  const invalidQueries = [
+    "?page=0",
+    "?page=-1",
+    "?page=abc",
+    "?limit=0",
+    "?limit=-5",
+    "?limit=abc",
+    "?minPrice=-1",
+    "?minPrice=abc",
+    "?minPrice=Infinity",
+    "?maxPrice=NaN",
+    "?minPrice=20&maxPrice=10",
+    "?storeId=not-an-object-id",
+    "?availability=yes",
+    "?availability=1",
+    "?availability=TRUE",
+  ];
+
+  for (const query of invalidQueries) {
+    const { status, payload } = await getPublicProducts(query);
+
+    assert.equal(status, 400, `Expected 400 for ${query}`);
+    assert.equal(payload.success, false);
+    assert.ok(payload.message);
   }
 });

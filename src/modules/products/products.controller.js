@@ -6,15 +6,55 @@ import {
   getShopProducts,
   updateProduct,
 } from "./products.service.js";
+import { validateProductListQuery } from "./products.validation.js";
+
+function hasQueryValue(value) {
+  return (
+    value !== undefined &&
+    value !== null &&
+    !(typeof value === "string" && value.trim() === "")
+  );
+}
 
 export async function listProductsHandler(req, res, next) {
   try {
-    const products = await getShopProducts();
+    const validatedQuery = validateProductListQuery(req.query ?? {});
+    const shopQuery = {
+      search: validatedQuery.search,
+      minPrice: validatedQuery.minPrice,
+      maxPrice: validatedQuery.maxPrice,
+      storeId: validatedQuery.storeId?.toHexString(),
+      availability:
+        validatedQuery.availability === undefined
+          ? undefined
+          : String(validatedQuery.availability),
+    };
+
+    // getShopProducts reads query-string values, so keep pagination presence explicit.
+    if (hasQueryValue(req.query?.page)) {
+      shopQuery.page = String(validatedQuery.page);
+    }
+
+    if (hasQueryValue(req.query?.limit)) {
+      shopQuery.limit = String(validatedQuery.limit);
+    }
+
+    const result = await getShopProducts(shopQuery);
+
+    if (Array.isArray(result)) {
+      res.status(200).json({
+        success: true,
+        message: "Products fetched successfully",
+        data: result,
+      });
+      return;
+    }
 
     res.status(200).json({
       success: true,
       message: "Products fetched successfully",
-      data: products,
+      data: result.products,
+      pagination: result.pagination,
     });
   } catch (error) {
     next(error);
