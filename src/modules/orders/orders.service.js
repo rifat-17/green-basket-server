@@ -14,12 +14,17 @@ import {
   validatePaginationLimit,
   validatePaginationPage,
 } from "../products/products.validation.js";
-import { ORDER_STATUS, PAYMENT_STATUS } from "./orders.constant.js";
+import {
+  ORDER_STATUS,
+  PAYMENT_METHOD,
+  PAYMENT_STATUS,
+} from "./orders.constant.js";
 import { getOrdersCollection } from "./orders.model.js";
 import {
   validateDeliveryInfo,
   validateOrderStatusTarget,
   validateOrderStatusTransition,
+  validatePaymentMethod,
 } from "./orders.validation.js";
 
 const UNRESOLVED_STORE_KEY = "__unresolved__";
@@ -107,6 +112,27 @@ function getDeliveryInfoInput(body) {
     : safeBody;
 }
 
+function getPaymentMethodInput(body) {
+  const safeBody =
+    body && typeof body === "object" && !Array.isArray(body) ? body : {};
+
+  return safeBody.paymentMethod;
+}
+
+function buildPaymentMethodMatchFilter(paymentMethod) {
+  if (paymentMethod === PAYMENT_METHOD.STRIPE) {
+    return {
+      $or: [
+        { paymentMethod: PAYMENT_METHOD.STRIPE },
+        { paymentMethod: { $exists: false } },
+        { paymentMethod: null },
+      ],
+    };
+  }
+
+  return { paymentMethod };
+}
+
 const orderMutationLocks = new Map();
 
 async function withOrderMutationLock(lockKey, task) {
@@ -192,13 +218,19 @@ function buildNoCancelledStoreStatusesFilter() {
   };
 }
 
-async function findReusablePendingOrder(ordersCollection, userId, items) {
+async function findReusablePendingOrder(
+  ordersCollection,
+  userId,
+  items,
+  paymentMethod
+) {
   const pendingOrders = await ordersCollection
     .find(
       {
         userId,
         orderStatus: ORDER_STATUS.PENDING,
         paymentStatus: PAYMENT_STATUS.UNPAID,
+        ...buildPaymentMethodMatchFilter(paymentMethod),
         ...buildNoCancelledStoreStatusesFilter(),
       },
       { projection: { _id: 1, items: 1 } }
@@ -219,6 +251,7 @@ async function reusePendingOrder({
   userId,
   deliveryInfo,
   cartFingerprint,
+  paymentMethod,
   now,
 }) {
   return ordersCollection.findOneAndUpdate(
@@ -227,12 +260,14 @@ async function reusePendingOrder({
       userId,
       orderStatus: ORDER_STATUS.PENDING,
       paymentStatus: PAYMENT_STATUS.UNPAID,
+      ...buildPaymentMethodMatchFilter(paymentMethod),
       ...buildNoCancelledStoreStatusesFilter(),
     },
     {
       $set: {
         deliveryInfo,
         cartFingerprint,
+        paymentMethod,
         updatedAt: now,
       },
     },
@@ -240,9 +275,73 @@ async function reusePendingOrder({
   );
 }
 
+function buildPurchasedCartItemFilters(orderItems) {
+  if (!Array.isArray(orderItems)) {
+    return [];
+  }
+
+  const filters = [];
+  const seen = new Set();
+
+  for (const item of orderItems) {
+    if (!item || item.productId === undefined || item.productId === null) {
+      continue;
+    }
+
+    const quantity = Number(item.quantity);
+
+    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+      continue;
+    }
+
+    const key = `${String(item.productId)}:${quantity}`;
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    filters.push({ productId: item.productId, quantity });
+  }
+
+  return filters;
+}
+
+async function clearPurchasedCartItems({ userId, orderItems, now }) {
+  const purchasedFilters = buildPurchasedCartItemFilters(orderItems);
+
+  if (purchasedFilters.length === 0) {
+    return;
+  }
+
+  await getCartsCollection().updateOne(
+    { userId },
+    {
+      $pull: {
+        items: { $or: purchasedFilters },
+      },
+      $set: { updatedAt: now },
+    }
+  );
+}
+
+function cartContainsPurchasedItems(cart, orderItems) {
+  const cartItems = Array.isArray(cart?.items) ? cart.items : [];
+
+  return buildPurchasedCartItemFilters(orderItems).every((purchasedItem) =>
+    cartItems.some(
+      (cartItem) =>
+        cartItem?.productId instanceof ObjectId &&
+        cartItem.productId.equals(purchasedItem.productId) &&
+        Number(cartItem.quantity) === purchasedItem.quantity
+    )
+  );
+}
+
 export async function createOrder({ userId: userIdInput, body = {} } = {}) {
   const userId = resolveUserId(userIdInput);
   const deliveryInfo = validateDeliveryInfo(getDeliveryInfoInput(body));
+  const paymentMethod = validatePaymentMethod(getPaymentMethodInput(body));
 
   const cart = await getCartsCollection().findOne({ userId });
   const cartItems = Array.isArray(cart?.items) ? cart.items : [];
@@ -321,11 +420,56 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
   const ordersCollection = getOrdersCollection();
 
   return withOrderMutationLock(String(userId), async () => {
+    if (paymentMethod === PAYMENT_METHOD.CASH_ON_DELIVERY) {
+      const currentCart = await getCartsCollection().findOne({ userId });
+
+      if (!cartContainsPurchasedItems(currentCart, items)) {
+        throw createHttpError(
+          409,
+          "Cart changed during checkout; please retry"
+        );
+      }
+
+      const now = new Date();
+      const order = {
+        userId,
+        deliveryInfo,
+        items,
+        totalAmount,
+        orderStatus: ORDER_STATUS.CONFIRMED,
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+        paymentMethod,
+        cartFingerprint,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const result = await ordersCollection.insertOne(order);
+      const createdOrder = { ...order, _id: result.insertedId };
+
+      try {
+        const clearNow = new Date();
+        await clearPurchasedCartItems({
+          userId,
+          orderItems: order.items,
+          now: clearNow,
+        });
+        await ordersCollection.updateOne(
+          { _id: result.insertedId, cartClearedAt: { $exists: false } },
+          { $set: { cartClearedAt: clearNow } }
+        );
+      } catch {
+        // Order creation is authoritative; leave cartClearedAt unset so a retry can clean up.
+      }
+
+      return toOrderResponse(createdOrder);
+    }
+
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const reusableOrder = await findReusablePendingOrder(
         ordersCollection,
         userId,
-        items
+        items,
+        paymentMethod
       );
 
       if (reusableOrder) {
@@ -336,6 +480,7 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
             userId,
             deliveryInfo,
             cartFingerprint,
+            paymentMethod,
             now: new Date(),
           });
 
@@ -359,6 +504,7 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
         totalAmount,
         orderStatus: ORDER_STATUS.PENDING,
         paymentStatus: PAYMENT_STATUS.UNPAID,
+        paymentMethod,
         cartFingerprint,
         createdAt: now,
         updatedAt: now,
@@ -1001,14 +1147,20 @@ export async function updateStoreOrderStatus({
     );
   }
 
-  if (
-    targetStatus === ORDER_STATUS.CANCELLED &&
-    order.paymentStatus !== PAYMENT_STATUS.PAID
-  ) {
-    throw createHttpError(
-      409,
-      "Unpaid orders cannot be cancelled by store managers"
-    );
+  if (targetStatus === ORDER_STATUS.CANCELLED) {
+    if (order.paymentMethod === PAYMENT_METHOD.CASH_ON_DELIVERY) {
+      if (order.paymentStatus !== PAYMENT_STATUS.UNPAID) {
+        throw createHttpError(
+          409,
+          "Paid cash on delivery orders cannot be cancelled by store managers"
+        );
+      }
+    } else if (order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      throw createHttpError(
+        409,
+        "Unpaid orders cannot be cancelled by store managers"
+      );
+    }
   }
 
   const existingStoreStatuses =

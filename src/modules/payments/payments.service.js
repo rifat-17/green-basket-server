@@ -6,6 +6,7 @@ import { resolveUserId } from "../carts/carts.service.js";
 import {
   ORDERS_COLLECTION,
   ORDER_STATUS,
+  PAYMENT_METHOD,
   PAYMENT_STATUS,
 } from "../orders/orders.constant.js";
 import { getOrdersCollection } from "../orders/orders.model.js";
@@ -494,6 +495,13 @@ export async function createCheckoutSession({
     throw createHttpError(403, "You do not have permission to pay for this order");
   }
 
+  if (order.paymentMethod === PAYMENT_METHOD.CASH_ON_DELIVERY) {
+    throw createHttpError(
+      400,
+      "Cash on delivery orders cannot be paid with Stripe"
+    );
+  }
+
   if (hasCancelledStoreStatus(order)) {
     throw createHttpError(
       409,
@@ -831,6 +839,13 @@ export async function verifyCheckoutSession({
     throw createHttpError(
       403,
       "You do not have permission to verify this order"
+    );
+  }
+
+  if (order.paymentMethod === PAYMENT_METHOD.CASH_ON_DELIVERY) {
+    throw createHttpError(
+      400,
+      "Cash on delivery orders cannot be verified with Stripe"
     );
   }
 

@@ -837,6 +837,89 @@ test("prevents concurrent manager cancellations from overwriting each other", as
   assert.equal(saved.statusVersion, 1);
 });
 
+test("allows store managers to cancel unpaid CASH_ON_DELIVERY orders", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const order = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+    paymentMethod: "CASH_ON_DELIVERY",
+    storeStatuses: { [storeAKey]: "CONFIRMED" },
+    statusVersion: 2,
+  });
+
+  const result = await updateOrderStatus(
+    String(order._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+
+  assert.equal(result.status, 200);
+  assert.equal(result.payload.success, true);
+  assert.equal(result.payload.data.orderStatus, "CANCELLED");
+  assert.equal(result.payload.data.overallOrderStatus, "CANCELLED");
+  assert.equal(result.payload.data.paymentStatus, "UNPAID");
+  assert.equal(result.payload.data.statusVersion, 3);
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CANCELLED");
+  assert.equal(saved.paymentStatus, "UNPAID");
+  assert.equal(saved.paymentMethod, "CASH_ON_DELIVERY");
+  assert.equal(saved.storeStatuses[storeAKey], "CANCELLED");
+});
+
+test("rejects manager cancellation of unpaid STRIPE orders", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const order = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "UNPAID",
+    paymentMethod: "STRIPE",
+    storeStatuses: { [storeAKey]: "CONFIRMED" },
+  });
+
+  const result = await updateOrderStatus(
+    String(order._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+
+  assert.equal(result.status, 409);
+  assert.equal(result.payload.success, false);
+  assert.match(result.payload.message, /unpaid/i);
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CONFIRMED");
+  assert.equal(saved.paymentStatus, "UNPAID");
+  assert.equal(saved.storeStatuses[storeAKey], "CONFIRMED");
+});
+
+test("rejects manager cancellation of paid CASH_ON_DELIVERY orders", async () => {
+  const storeAKey = String(stores.STORE_A._id);
+  const order = await insertOrder({
+    items: [itemA1()],
+    orderStatus: "CONFIRMED",
+    paymentStatus: "PAID",
+    paymentMethod: "CASH_ON_DELIVERY",
+    storeStatuses: { [storeAKey]: "CONFIRMED" },
+  });
+
+  const result = await updateOrderStatus(
+    String(order._id),
+    tokens.MANAGER_A,
+    { orderStatus: "CANCELLED" }
+  );
+
+  assert.equal(result.status, 409);
+  assert.equal(result.payload.success, false);
+  assert.match(result.payload.message, /paid/i);
+
+  const saved = await getOrderFromDb(order._id);
+  assert.equal(saved.orderStatus, "CONFIRMED");
+  assert.equal(saved.paymentStatus, "PAID");
+  assert.equal(saved.storeStatuses[storeAKey], "CONFIRMED");
+});
+
 test("rejects manager cancellation of unpaid orders for single-store and mixed-store orders", async () => {
   const storeAKey = String(stores.STORE_A._id);
   const storeBKey = String(stores.STORE_B._id);

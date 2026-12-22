@@ -1,6 +1,7 @@
 import {
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
+  PAYMENT_METHOD,
 } from "./orders.constant.js";
 
 function createValidationError(message) {
@@ -45,6 +46,31 @@ function validateRequiredString(value, fieldName) {
   }
 
   return value.trim();
+}
+
+export function validatePaymentMethod(value) {
+  if (value === undefined || value === null) {
+    return PAYMENT_METHOD.STRIPE;
+  }
+
+  if (typeof value !== "string") {
+    throw createValidationError("Invalid paymentMethod");
+  }
+
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    return PAYMENT_METHOD.STRIPE;
+  }
+
+  const normalized = trimmed.toUpperCase().replace(/[\s-]+/g, "_");
+  const validPaymentMethods = Object.values(PAYMENT_METHOD);
+
+  if (!validPaymentMethods.includes(normalized)) {
+    throw createValidationError("Invalid paymentMethod");
+  }
+
+  return normalized;
 }
 
 export function validateDeliveryInfo(value) {

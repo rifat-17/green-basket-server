@@ -31,3 +31,8 @@ export const PAYMENT_STATUS = {
   UNPAID: "UNPAID",
   PAID: "PAID",
 };
+
+export const PAYMENT_METHOD = {
+  STRIPE: "STRIPE",
+  CASH_ON_DELIVERY: "CASH_ON_DELIVERY",
+};
