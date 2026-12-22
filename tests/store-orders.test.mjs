@@ -631,3 +631,86 @@ test("returns deliveryInfo and paidAt for store orders and handles missing legac
   });
   assert.equal(legacyOrder.paidAt, null);
 });
+
+test("returns paymentMethod for Stripe, COD, and legacy store orders", async () => {
+  const buildStoreItem = () => [
+    {
+      productId: products.A1._id,
+      name: "Organic Apples",
+      storeId: stores.STORE_A._id,
+      storeName: stores.STORE_A.name,
+      price: 2,
+      quantity: 1,
+      subtotal: 2,
+    },
+  ];
+
+  const stripeOrderDoc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-07T10:00:00.000Z"),
+    totalAmount: 2,
+    paymentMethod: "STRIPE",
+    paymentStatus: "PAID",
+    orderStatus: "CONFIRMED",
+    items: buildStoreItem(),
+  });
+  const codOrderDoc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-07T09:00:00.000Z"),
+    totalAmount: 2,
+    paymentMethod: "CASH_ON_DELIVERY",
+    paymentStatus: "UNPAID",
+    orderStatus: "CONFIRMED",
+    items: buildStoreItem(),
+  });
+  const legacyOrderDoc = buildOrder({
+    userId: users.CUSTOMER,
+    createdAt: new Date("2026-03-07T08:00:00.000Z"),
+    totalAmount: 2,
+    paymentStatus: "PAID",
+    orderStatus: "CONFIRMED",
+    items: buildStoreItem(),
+  });
+
+  const [stripeInsert, codInsert, legacyInsert] = await Promise.all([
+    db.collection("orders").insertOne(stripeOrderDoc),
+    db.collection("orders").insertOne(codOrderDoc),
+    db.collection("orders").insertOne(legacyOrderDoc),
+  ]);
+  createdOrderIds.push(
+    stripeInsert.insertedId,
+    codInsert.insertedId,
+    legacyInsert.insertedId
+  );
+
+  const { status, payload } = await getStoreOrders(
+    tokens.MANAGER_A,
+    "?limit=50"
+  );
+  assert.equal(status, 200);
+
+  const findOrder = (id) =>
+    payload.data.orders.find((entry) => entry._id === String(id));
+
+  const stripeOrder = findOrder(stripeInsert.insertedId);
+  const codOrder = findOrder(codInsert.insertedId);
+  const legacyOrder = findOrder(legacyInsert.insertedId);
+
+  assert.ok(stripeOrder);
+  assert.ok(codOrder);
+  assert.ok(legacyOrder);
+
+  assert.equal(stripeOrder.paymentMethod, "STRIPE");
+  assert.equal(stripeOrder.paymentStatus, "PAID");
+  assert.equal(codOrder.paymentMethod, "CASH_ON_DELIVERY");
+  assert.equal(codOrder.paymentStatus, "UNPAID");
+  assert.equal(legacyOrder.paymentMethod, null);
+  assert.equal(legacyOrder.paymentStatus, "PAID");
+
+  for (const order of [stripeOrder, codOrder, legacyOrder]) {
+    assert.equal(order.storeSubtotal, 2);
+    assert.equal(order.orderStatus, "CONFIRMED");
+    assert.ok(Array.isArray(order.items));
+    assert.equal(order.items.length, 1);
+  }
+});

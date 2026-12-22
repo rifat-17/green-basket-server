@@ -919,6 +919,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
           paidAt: 1,
           deliveryInfo: 1,
           items: 1,
+          paymentMethod: 1,
           paymentStatus: 1,
           orderStatus: 1,
           storeStatuses: 1,
@@ -1009,6 +1010,7 @@ export async function getStoreOrders({ managerId, page, limit } = {}) {
       paidAt: order.paidAt ?? null,
       items,
       storeSubtotal: roundCurrency(storeSubtotal),
+      paymentMethod: order.paymentMethod ?? null,
       paymentStatus: order.paymentStatus ?? null,
       orderStatus: storeOrderStatus,
       statusVersion:
