@@ -262,6 +262,10 @@ export function validateProductListQuery(query = {}) {
   }
 
   const storeId = parseOptionalObjectIdQuery(safeQuery.storeId, "storeId");
+  const categoryId = parseOptionalObjectIdQuery(
+    safeQuery.categoryId,
+    "categoryId"
+  );
   const availability = parseOptionalBooleanQuery(
     safeQuery.availability,
     "Availability"
@@ -272,6 +276,7 @@ export function validateProductListQuery(query = {}) {
     minPrice,
     maxPrice,
     storeId,
+    categoryId,
     availability,
     page,
     limit,

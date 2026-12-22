@@ -24,6 +24,7 @@ export async function listProductsHandler(req, res, next) {
       minPrice: validatedQuery.minPrice,
       maxPrice: validatedQuery.maxPrice,
       storeId: validatedQuery.storeId?.toHexString(),
+      categoryId: validatedQuery.categoryId?.toHexString(),
       availability:
         validatedQuery.availability === undefined
           ? undefined

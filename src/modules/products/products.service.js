@@ -79,6 +79,7 @@ export async function getShopProducts(query = {}) {
     minPrice,
     maxPrice,
     storeId,
+    categoryId,
     availability,
     page,
     limit,
@@ -117,6 +118,10 @@ export async function getShopProducts(query = {}) {
 
   if (storeId !== undefined) {
     filter.storeId = storeId;
+  }
+
+  if (categoryId !== undefined) {
+    filter.categoryId = categoryId;
   }
 
   if (availability !== undefined) {

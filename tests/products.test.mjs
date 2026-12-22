@@ -55,6 +55,7 @@ const shopListing = {
   marker: "",
   tokens: {},
   stores: {},
+  categoryIds: {},
   products: {},
 };
 
@@ -256,6 +257,14 @@ before(async () => {
     createdStoreIds.push(result.insertedId);
   }
 
+  shopListing.categoryIds = {
+    vegetables: new ObjectId(),
+    fruits: new ObjectId(),
+    dairy: new ObjectId(),
+    bakery: new ObjectId(),
+    eggs: new ObjectId(),
+  };
+
   const shopBaseTime = Date.UTC(2099, 0, 1, 0, 0, 0);
   const shopProductDocs = [
     [
@@ -263,6 +272,7 @@ before(async () => {
       {
         name: `Carrots ${shopListing.tokens.name}`,
         description: "Crunchy root vegetable",
+        categoryId: shopListing.categoryIds.vegetables,
         categoryName: "Vegetables",
         storeId: shopListing.stores.A._id,
         storeName: shopListing.stores.A.name,
@@ -278,6 +288,7 @@ before(async () => {
       {
         name: `${shopListing.marker} Apples`,
         description: `Sweet orchard fruit ${shopListing.tokens.description}`,
+        categoryId: shopListing.categoryIds.fruits,
         categoryName: "Fruits",
         storeId: shopListing.stores.A._id,
         storeName: shopListing.stores.A.name,
@@ -293,6 +304,7 @@ before(async () => {
       {
         name: `${shopListing.marker} Milk`,
         description: "Fresh dairy",
+        categoryId: shopListing.categoryIds.dairy,
         categoryName: shopListing.tokens.category,
         storeId: shopListing.stores.B._id,
         storeName: shopListing.stores.B.name,
@@ -308,6 +320,7 @@ before(async () => {
       {
         name: `${shopListing.marker} Bread`,
         description: "Baked loaf",
+        categoryId: shopListing.categoryIds.bakery,
         categoryName: "Bakery",
         storeId: shopListing.stores.C._id,
         storeName: shopListing.stores.C.name,
@@ -323,6 +336,7 @@ before(async () => {
       {
         name: `${shopListing.marker} Eggs`,
         description: "Free range eggs",
+        categoryId: shopListing.categoryIds.eggs,
         categoryName: "Eggs",
         storeId: shopListing.stores.B._id,
         storeName: shopListing.stores.B.name,
@@ -338,6 +352,7 @@ before(async () => {
       {
         name: `${shopListing.marker} Spinach`,
         description: "Leafy greens",
+        categoryId: shopListing.categoryIds.vegetables,
         categoryName: "Vegetables",
         storeId: shopListing.stores.A._id,
         storeName: shopListing.stores.A.name,
@@ -757,6 +772,100 @@ test("GET /api/v1/products filters by exact storeId", async () => {
   assert.deepEqual(missingStore.payload.data, []);
 });
 
+test("GET /api/v1/products filters by exact categoryId", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+
+  const vegetables = await getPublicProducts(
+    `?search=${markerQuery}&categoryId=${shopListing.categoryIds.vegetables.toHexString()}`
+  );
+  assert.equal(vegetables.status, 200);
+  assert.equal(vegetables.payload.success, true);
+  assert.equal(vegetables.payload.message, "Products fetched successfully");
+  assert.ok(Array.isArray(vegetables.payload.data));
+  assert.equal("pagination" in vegetables.payload, false);
+  assert.deepEqual(
+    vegetables.payload.data.map((product) => String(product._id)),
+    ["P6", "P1"].map((key) => String(shopListing.products[key]._id))
+  );
+
+  const eggs = await getPublicProducts(
+    `?search=${markerQuery}&categoryId=${shopListing.categoryIds.eggs.toHexString()}`
+  );
+  assert.equal(eggs.status, 200);
+  assert.deepEqual(
+    eggs.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P5._id)]
+  );
+
+  const unusedCategory = await getPublicProducts(
+    `?search=${markerQuery}&categoryId=${new ObjectId().toHexString()}`
+  );
+  assert.equal(unusedCategory.status, 200);
+  assert.deepEqual(unusedCategory.payload.data, []);
+  assert.equal("pagination" in unusedCategory.payload, false);
+});
+
+test("GET /api/v1/products combines categoryId with search, filters, and pagination", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const categoryId = shopListing.categoryIds.vegetables.toHexString();
+  const baseQuery = `?search=${markerQuery}&categoryId=${categoryId}`;
+
+  const searchOnly = await getPublicProducts(
+    `?search=${encodeURIComponent("spinach")}&categoryId=${categoryId}`
+  );
+  assert.equal(searchOnly.status, 200);
+  assert.ok(Array.isArray(searchOnly.payload.data));
+  assert.equal("pagination" in searchOnly.payload, false);
+  assert.deepEqual(
+    searchOnly.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P6._id)]
+  );
+
+  const combinedFilters = await getPublicProducts(
+    `${baseQuery}&storeId=${shopListing.stores.A._id.toHexString()}` +
+      "&availability=true&minPrice=60&maxPrice=95"
+  );
+  assert.equal(combinedFilters.status, 200);
+  assert.ok(Array.isArray(combinedFilters.payload.data));
+  assert.equal("pagination" in combinedFilters.payload, false);
+  assert.deepEqual(
+    combinedFilters.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P6._id)]
+  );
+
+  const pageOne = await getPublicProducts(`${baseQuery}&page=1&limit=1`);
+  assert.equal(pageOne.status, 200);
+  assert.ok(Array.isArray(pageOne.payload.data));
+  assert.deepEqual(
+    pageOne.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P6._id)]
+  );
+  assert.deepEqual(pageOne.payload.pagination, {
+    page: 1,
+    limit: 1,
+    total: 2,
+    totalPages: 2,
+    hasNextPage: true,
+    hasPreviousPage: false,
+  });
+
+  const pageTwo = await getPublicProducts(`${baseQuery}&page=2&limit=1`);
+  assert.equal(pageTwo.status, 200);
+  assert.ok(Array.isArray(pageTwo.payload.data));
+  assert.deepEqual(
+    pageTwo.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P1._id)]
+  );
+  assert.deepEqual(pageTwo.payload.pagination, {
+    page: 2,
+    limit: 1,
+    total: 2,
+    totalPages: 2,
+    hasNextPage: false,
+    hasPreviousPage: true,
+  });
+});
+
 test("GET /api/v1/products filters by availability true and false", async () => {
   const markerQuery = encodeURIComponent(shopListing.marker);
 
@@ -900,6 +1009,9 @@ test("GET /api/v1/products rejects invalid query parameters with 400", async () 
     "?maxPrice=NaN",
     "?minPrice=20&maxPrice=10",
     "?storeId=not-an-object-id",
+    "?categoryId=not-an-object-id",
+    "?categoryId=123",
+    "?categoryId=123456789012",
     "?availability=yes",
     "?availability=1",
     "?availability=TRUE",
