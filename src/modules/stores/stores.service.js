@@ -187,6 +187,22 @@ function formatAdminStore(doc) {
   };
 }
 
+export async function listPublicStores() {
+  const stores = await getStoresCollection()
+    .find(
+      { isActive: { $ne: false } },
+      { projection: { _id: 1, name: 1 } }
+    )
+    .sort({ name: 1 })
+    .toArray();
+
+  return stores.map((store) => ({
+    id: String(store._id),
+    _id: String(store._id),
+    name: store.name ?? null,
+  }));
+}
+
 export async function listAdminStores() {
   const stores = await getStoresCollection()
     .aggregate([

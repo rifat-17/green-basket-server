@@ -5,9 +5,12 @@ import {
   assignManagerHandler,
   createStoreHandler,
   listAdminStoresHandler,
+  listPublicStoresHandler,
 } from "./stores.controller.js";
 
 const router = Router();
+
+router.get("/", listPublicStoresHandler);
 
 router.get(
   "/admin",

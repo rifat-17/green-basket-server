@@ -2,7 +2,22 @@ import {
   assignManagerToStore,
   createStore,
   listAdminStores,
+  listPublicStores,
 } from "./stores.service.js";
+
+export async function listPublicStoresHandler(req, res, next) {
+  try {
+    const stores = await listPublicStores();
+
+    res.status(200).json({
+      success: true,
+      message: "Active stores retrieved successfully",
+      data: stores,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function listAdminStoresHandler(req, res, next) {
   try {
