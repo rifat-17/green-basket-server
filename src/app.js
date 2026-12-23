@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 
 import { corsOptions } from "./config/cors.config.js";
+import { initializeDatabase } from "./config/db-initialization.js";
 import apiRouter from "./routes/index.js";
 import { notFoundHandler } from "./middlewares/notFound.middleware.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
@@ -20,7 +21,16 @@ app.get("/health", (req, res) => {
   });
 });
 
-app.use("/api/v1", apiRouter);
+async function ensureDatabaseInitialized(req, res, next) {
+  try {
+    await initializeDatabase();
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+app.use("/api/v1", ensureDatabaseInitialized, apiRouter);
 
 app.get('/', (req ,res) => {
   res.send('Hello Green Basket!');
