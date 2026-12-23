@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 
 import app from "../src/app.js";
-import { db } from "../src/config/db.js";
+import { client, db } from "../src/config/db.js";
 import {
   aiAssistantRateLimiter,
   createRateLimiter,
@@ -331,6 +331,20 @@ before(async () => {
       };
     }
 
+    if (
+      name === "stores" ||
+      name === "categories" ||
+      name === "carts" ||
+      name === "orders" ||
+      name === "payments"
+    ) {
+      return {
+        async createIndex() {
+          return "mock-index";
+        },
+      };
+    }
+
     throw new Error(`Unexpected collection access in test: ${name}`);
   });
 });
@@ -353,7 +367,7 @@ beforeEach(() => {
   geminiHandler = null;
 });
 
-after(() => {
+after(async () => {
   fetchMock?.mock.restore();
   dbCollectionMock?.mock.restore();
 
@@ -364,6 +378,8 @@ after(() => {
       process.env[key] = value;
     }
   }
+
+  await client.close();
 });
 
 test("request validation rejects missing, oversized, and malformed history payloads", async () => {
