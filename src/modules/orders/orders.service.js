@@ -21,6 +21,10 @@ import {
 } from "./orders.constant.js";
 import { getOrdersCollection } from "./orders.model.js";
 import {
+  insertOrderWithStockReservation,
+  restoreReservedStockForOrder,
+} from "./orders.stock.js";
+import {
   validateDeliveryInfo,
   validateOrderStatusTarget,
   validateOrderStatusTransition,
@@ -189,8 +193,31 @@ function areOrderItemsMatching(orderItems, currentItems) {
 }
 
 function toOrderResponse(order) {
-  const { cartFingerprint: _cartFingerprint, ...response } = order;
+  const {
+    cartFingerprint: _cartFingerprint,
+    stockReservedAt: _stockReservedAt,
+    stockRestoredAt: _stockRestoredAt,
+    stockRestoredStores: _stockRestoredStores,
+    stockRestoreClaimedAt: _stockRestoreClaimedAt,
+    ...response
+  } = order;
   return response;
+}
+
+function validateProductStock(product, quantity) {
+  if (product.availability !== true) {
+    throw createHttpError(400, "Product is no longer available");
+  }
+
+  const stockQuantity = Number(product.stockQuantity);
+
+  if (!Number.isFinite(stockQuantity) || stockQuantity <= 0) {
+    throw createHttpError(400, "Product is out of stock");
+  }
+
+  if (quantity > stockQuantity) {
+    throw createHttpError(400, "Insufficient stock for the requested quantity");
+  }
 }
 
 function buildNoCancelledStoreStatusesFilter() {
@@ -363,6 +390,9 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
     products.map((product) => [String(product._id), product])
   );
 
+  const isStripeOrder = paymentMethod === PAYMENT_METHOD.STRIPE;
+  const stockValidationTargets = [];
+
   const items = cartItems.map((cartItem) => {
     const quantity = Number(cartItem?.quantity);
 
@@ -379,21 +409,10 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
       throw createHttpError(404, "Product no longer exists");
     }
 
-    if (product.availability !== true) {
-      throw createHttpError(400, "Product is no longer available");
-    }
-
-    const stockQuantity = Number(product.stockQuantity);
-
-    if (!Number.isFinite(stockQuantity) || stockQuantity <= 0) {
-      throw createHttpError(400, "Product is out of stock");
-    }
-
-    if (quantity > stockQuantity) {
-      throw createHttpError(
-        400,
-        "Insufficient stock for the requested quantity"
-      );
+    if (isStripeOrder) {
+      stockValidationTargets.push({ product, quantity });
+    } else {
+      validateProductStock(product, quantity);
     }
 
     const storeId = resolveProductStoreId(product.storeId);
@@ -440,11 +459,15 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
         paymentStatus: PAYMENT_STATUS.UNPAID,
         paymentMethod,
         cartFingerprint,
+        stockReservedAt: now,
         createdAt: now,
         updatedAt: now,
       };
-      const result = await ordersCollection.insertOne(order);
-      const createdOrder = { ...order, _id: result.insertedId };
+      const createdOrder = await insertOrderWithStockReservation({
+        ordersCollection,
+        order,
+        now,
+      });
 
       try {
         const clearNow = new Date();
@@ -454,7 +477,7 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
           now: clearNow,
         });
         await ordersCollection.updateOne(
-          { _id: result.insertedId, cartClearedAt: { $exists: false } },
+          { _id: createdOrder._id, cartClearedAt: { $exists: false } },
           { $set: { cartClearedAt: clearNow } }
         );
       } catch {
@@ -496,6 +519,10 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
         continue;
       }
 
+      for (const target of stockValidationTargets) {
+        validateProductStock(target.product, target.quantity);
+      }
+
       const now = new Date();
       const order = {
         userId,
@@ -506,16 +533,25 @@ export async function createOrder({ userId: userIdInput, body = {} } = {}) {
         paymentStatus: PAYMENT_STATUS.UNPAID,
         paymentMethod,
         cartFingerprint,
+        stockReservedAt: now,
         createdAt: now,
         updatedAt: now,
       };
 
       try {
-        const result = await ordersCollection.insertOne(order);
-        return toOrderResponse({ ...order, _id: result.insertedId });
+        const createdOrder = await insertOrderWithStockReservation({
+          ordersCollection,
+          order,
+          now,
+        });
+        return toOrderResponse(createdOrder);
       } catch (error) {
         if (error?.code === 11000) {
           continue;
+        }
+
+        if (error?.statusCode) {
+          throw error;
         }
 
         const dbError = new Error("Failed to create order", { cause: error });
@@ -1135,6 +1171,10 @@ export async function updateStoreOrderStatus({
   }
 
   if (order.orderStatus === ORDER_STATUS.CANCELLED) {
+    if (order.stockReservedAt && order.stockRestoredAt == null) {
+      await restoreReservedStockForOrder({ orderId: order._id });
+    }
+
     throw createHttpError(409, "Cancelled orders cannot be updated");
   }
 
@@ -1184,6 +1224,18 @@ export async function updateStoreOrderStatus({
       currentStoreStatus === ORDER_STATUS.DELIVERED)
   ) {
     throw createHttpError(409, "Delivered orders cannot be cancelled");
+  }
+
+  if (
+    targetStatus === ORDER_STATUS.CANCELLED &&
+    currentStoreStatus === ORDER_STATUS.CANCELLED &&
+    order.stockReservedAt &&
+    order.stockRestoredAt == null
+  ) {
+    await restoreReservedStockForOrder({
+      orderId: order._id,
+      storeId: storeIdString,
+    });
   }
 
   validateOrderStatusTransition(currentStoreStatus, targetStatus);
@@ -1251,6 +1303,15 @@ export async function updateStoreOrderStatus({
     );
   }
 
+  if (updatedOrder.orderStatus === ORDER_STATUS.CANCELLED) {
+    await restoreReservedStockForOrder({ orderId: updatedOrder._id });
+  } else if (targetStatus === ORDER_STATUS.CANCELLED) {
+    await restoreReservedStockForOrder({
+      orderId: updatedOrder._id,
+      storeId: storeIdString,
+    });
+  }
+
   return {
     _id: updatedOrder._id,
     storeId: store._id,
@@ -1291,6 +1352,10 @@ export async function cancelCustomerOrder({
     isUnpaid;
 
   if (!canCancelStripeOrder && !canCancelCashOnDeliveryOrder) {
+    if (order.stockReservedAt && order.stockRestoredAt == null) {
+      await restoreReservedStockForOrder({ orderId: order._id });
+    }
+
     throw createHttpError(
       409,
       "Only unpaid orders that have not started processing can be cancelled"
@@ -1368,6 +1433,8 @@ export async function cancelCustomerOrder({
   await expireOrderPaymentsAfterCancellation({
     orderId,
   });
+
+  await restoreReservedStockForOrder({ orderId: updatedOrder._id });
 
   return {
     _id: updatedOrder._id,
