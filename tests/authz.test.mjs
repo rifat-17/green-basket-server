@@ -243,7 +243,7 @@ test("403 body follows the existing error convention", async () => {
   });
 });
 
-test("verifyToken allows active and legacy STORE_MANAGER accounts and rejects inactive ones with 403", async () => {
+test("verifyToken allows active and legacy accounts and rejects inactive accounts of every role with 403", async () => {
   const now = new Date();
   const extraUsers = [
     {
@@ -307,7 +307,8 @@ test("verifyToken allows active and legacy STORE_MANAGER accounts and rejects in
     const inactiveCustomerRes = await request("/test/customer", {
       token: inactiveCustomerToken,
     });
-    assert.equal(inactiveCustomerRes.status, 200);
+    assert.equal(inactiveCustomerRes.status, 403);
+    assert.equal(inactiveCustomerRes.payload?.success, false);
   } finally {
     await db.collection("user").deleteMany({
       _id: { $in: [activeId, inactiveId, legacyId, inactiveCustomerId] },

@@ -1,5 +1,9 @@
 export const USERS_COLLECTION = "user";
 export const STORE_MANAGER_ROLE = "STORE_MANAGER";
+export const USER_ROLES = ["CUSTOMER", "STORE_MANAGER", "ADMIN"];
+export const DEFAULT_USERS_PAGE = 1;
+export const DEFAULT_USERS_LIMIT = 10;
+export const MAX_USERS_LIMIT = 50;
 export const MAX_NAME_LENGTH = 100;
 export const MAX_PHONE_LENGTH = 30;
 export const MAX_ADDRESS_LENGTH = 300;

@@ -5,8 +5,11 @@ import { uploadSingleImage } from "../../middlewares/upload.middleware.js";
 import {
   getMyProfileHandler,
   listStoreManagersHandler,
+  listUsersHandler,
   updateMyProfileHandler,
   updateStoreManagerStatusHandler,
+  updateUserRoleHandler,
+  updateUserStatusHandler,
   uploadMyProfileImageHandler,
 } from "./users.controller.js";
 
@@ -68,6 +71,27 @@ router.patch(
   verifyToken,
   authorizeRoles("ADMIN"),
   updateStoreManagerStatusHandler
+);
+
+router.get(
+  "/admin/users",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  listUsersHandler
+);
+
+router.patch(
+  "/admin/users/:id/role",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  updateUserRoleHandler
+);
+
+router.patch(
+  "/admin/users/:id/status",
+  verifyToken,
+  authorizeRoles("ADMIN"),
+  updateUserStatusHandler
 );
 
 router.get(

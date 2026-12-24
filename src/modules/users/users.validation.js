@@ -1,11 +1,15 @@
 import { ObjectId } from "mongodb";
 
 import {
+  DEFAULT_USERS_LIMIT,
+  DEFAULT_USERS_PAGE,
   MAX_ADDRESS_LENGTH,
   MAX_IMAGE_URL_LENGTH,
   MAX_NAME_LENGTH,
   MAX_PHONE_LENGTH,
+  MAX_USERS_LIMIT,
   PROTECTED_PROFILE_FIELDS,
+  USER_ROLES,
 } from "./users.constant.js";
 
 function createValidationError(message) {
@@ -179,6 +183,77 @@ export function validateStoreManagerId(value) {
 }
 
 export function validateStoreManagerStatusPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw createValidationError("Status update payload is required");
+  }
+
+  if (!hasOwn(body, "isActive") || typeof body.isActive !== "boolean") {
+    throw createValidationError("isActive must be a boolean");
+  }
+
+  return { isActive: body.isActive };
+}
+
+export function validateUserId(value) {
+  if (typeof value !== "string" || !ObjectId.isValid(value.trim())) {
+    throw createValidationError("Invalid user id");
+  }
+
+  return value.trim();
+}
+
+function parsePositiveQueryInteger(value, fieldName) {
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) {
+    throw createValidationError(`${fieldName} must be a positive integer`);
+  }
+
+  const parsed = Number(value.trim());
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw createValidationError(`${fieldName} must be a positive integer`);
+  }
+
+  return parsed;
+}
+
+export function validateUsersPage(value) {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_USERS_PAGE;
+  }
+
+  return parsePositiveQueryInteger(value, "Page");
+}
+
+export function validateUsersLimit(value) {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_USERS_LIMIT;
+  }
+
+  const limit = parsePositiveQueryInteger(value, "Limit");
+  return Math.min(limit, MAX_USERS_LIMIT);
+}
+
+export function validateUserRolePayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw createValidationError("Role update payload is required");
+  }
+
+  if (typeof body.role !== "string") {
+    throw createValidationError("role is required");
+  }
+
+  const role = body.role.trim().toUpperCase();
+
+  if (!USER_ROLES.includes(role)) {
+    throw createValidationError(
+      `role must be one of: ${USER_ROLES.join(", ")}`
+    );
+  }
+
+  return { role };
+}
+
+export function validateUserStatusPayload(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw createValidationError("Status update payload is required");
   }

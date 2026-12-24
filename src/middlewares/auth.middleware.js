@@ -145,8 +145,8 @@ export async function verifyToken(req, res, next) {
     const role = normalizeRole(user.role);
     const isActive = typeof user.isActive === "boolean" ? user.isActive : true;
 
-    if (role === "STORE_MANAGER" && !isActive) {
-      throw createHttpError(403, "Your store manager account is inactive");
+    if (!isActive) {
+      throw createHttpError(403, "Your account is inactive");
     }
 
     req.user = {

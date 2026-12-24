@@ -51,3 +51,41 @@ export async function updateStoreManagerStatusById(managerId, isActive) {
     { returnDocument: "after" }
   );
 }
+
+export async function findUsersPaginated({ skip, limit }) {
+  return Promise.all([
+    getUsersCollection()
+      .find({})
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+    getUsersCollection().countDocuments({}),
+  ]);
+}
+
+export async function updateUserRoleById(userId, role) {
+  return getUsersCollection().findOneAndUpdate(
+    buildUserIdFilter(userId),
+    {
+      $set: {
+        role,
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+}
+
+export async function updateUserStatusById(userId, isActive) {
+  return getUsersCollection().findOneAndUpdate(
+    buildUserIdFilter(userId),
+    {
+      $set: {
+        isActive,
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+}

@@ -2,8 +2,11 @@ import { uploadProfileImage } from "../../services/cloudinary.service.js";
 import {
   getUserProfile,
   listStoreManagers,
+  listUsers,
   updateStoreManagerStatus,
   updateUserProfile,
+  updateUserRole,
+  updateUserStatus,
 } from "./users.service.js";
 
 export async function getMyProfileHandler(req, res, next) {
@@ -73,6 +76,59 @@ export async function updateStoreManagerStatusHandler(req, res, next) {
       success: true,
       message: "Store manager status updated successfully",
       data: manager,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listUsersHandler(req, res, next) {
+  try {
+    const result = await listUsers({
+      page: req.query?.page,
+      limit: req.query?.limit,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Users fetched successfully",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateUserRoleHandler(req, res, next) {
+  try {
+    const user = await updateUserRole({
+      adminId: req.user.id,
+      userId: req.params.id,
+      payload: req.body,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "User role updated successfully",
+      data: user,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateUserStatusHandler(req, res, next) {
+  try {
+    const user = await updateUserStatus({
+      adminId: req.user.id,
+      userId: req.params.id,
+      payload: req.body,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "User status updated successfully",
+      data: user,
     });
   } catch (error) {
     next(error);
