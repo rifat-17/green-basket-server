@@ -3,10 +3,12 @@ import { ObjectId } from "mongodb";
 import {
   DEFAULT_PRODUCTS_LIMIT,
   DEFAULT_PRODUCTS_PAGE,
+  DEFAULT_PRODUCTS_SORT,
   MAX_PRODUCTS_LIMIT,
   MAX_PRODUCT_DESCRIPTION_LENGTH,
   MAX_PRODUCT_NAME_LENGTH,
   MAX_PRODUCT_UNIT_LENGTH,
+  PRODUCT_SORT_VALUES,
 } from "./products.constant.js";
 
 function createValidationError(message) {
@@ -225,11 +227,34 @@ function parseOptionalObjectIdQuery(value, fieldName) {
   return new ObjectId(value.trim());
 }
 
+export function validateProductSort(value) {
+  if (isBlank(value)) {
+    return DEFAULT_PRODUCTS_SORT;
+  }
+
+  if (typeof value !== "string") {
+    throw createValidationError(
+      `Sort must be one of: ${PRODUCT_SORT_VALUES.join(", ")}`
+    );
+  }
+
+  const sort = value.trim();
+
+  if (!PRODUCT_SORT_VALUES.includes(sort)) {
+    throw createValidationError(
+      `Sort must be one of: ${PRODUCT_SORT_VALUES.join(", ")}`
+    );
+  }
+
+  return sort;
+}
+
 export function validateProductListQuery(query = {}) {
   const safeQuery =
     query && typeof query === "object" && !Array.isArray(query) ? query : {};
   const page = validatePaginationPage(safeQuery.page);
   const limit = validatePaginationLimit(safeQuery.limit);
+  const sort = validateProductSort(safeQuery.sort);
 
   let search;
 
@@ -278,6 +303,7 @@ export function validateProductListQuery(query = {}) {
     storeId,
     categoryId,
     availability,
+    sort,
     page,
     limit,
   };

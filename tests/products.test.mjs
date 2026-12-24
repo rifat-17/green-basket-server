@@ -995,6 +995,107 @@ test("GET /api/v1/products returns empty data and pagination metadata for out-of
   });
 });
 
+test("GET /api/v1/products sorts by newest and oldest createdAt", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const ids = (keys) => keys.map((key) => String(shopListing.products[key]._id));
+  const newest = ids(["P6", "P5", "P4", "P3", "P2", "P1"]);
+  const oldest = ids(["P1", "P2", "P3", "P4", "P5", "P6"]);
+
+  for (const [query, expected] of [
+    [`?search=${markerQuery}`, newest],
+    [`?search=${markerQuery}&sort=`, newest],
+    [`?search=${markerQuery}&sort=newest`, newest],
+    [`?search=${markerQuery}&sort=oldest`, oldest],
+  ]) {
+    const { status, payload } = await getPublicProducts(query);
+    assert.equal(status, 200, `Expected 200 for ${query}`);
+    assert.equal("pagination" in payload, false);
+    assert.deepEqual(
+      payload.data.map((product) => String(product._id)),
+      expected,
+      `Unexpected order for ${query}`
+    );
+  }
+});
+
+test("GET /api/v1/products sorts by effective price including discounts", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const ids = (keys) => keys.map((key) => String(shopListing.products[key]._id));
+
+  const lowToHigh = await getPublicProducts(
+    `?search=${markerQuery}&sort=price-low-to-high`
+  );
+  assert.equal(lowToHigh.status, 200);
+  assert.equal("pagination" in lowToHigh.payload, false);
+  assert.deepEqual(
+    lowToHigh.payload.data.map((product) => String(product._id)),
+    ids(["P2", "P4", "P6", "P1", "P5", "P3"])
+  );
+  for (const product of lowToHigh.payload.data) {
+    assert.equal("_effectivePrice" in product, false);
+  }
+
+  const highToLow = await getPublicProducts(
+    `?search=${markerQuery}&sort=price-high-to-low`
+  );
+  assert.equal(highToLow.status, 200);
+  assert.equal("pagination" in highToLow.payload, false);
+  assert.deepEqual(
+    highToLow.payload.data.map((product) => String(product._id)),
+    ids(["P3", "P5", "P1", "P6", "P4", "P2"])
+  );
+});
+
+test("GET /api/v1/products combines sorting with search, filters, and pagination", async () => {
+  const markerQuery = encodeURIComponent(shopListing.marker);
+  const categoryId = shopListing.categoryIds.vegetables.toHexString();
+  const baseQuery =
+    `?search=${markerQuery}&categoryId=${categoryId}` +
+    "&sort=price-low-to-high";
+
+  const filtered = await getPublicProducts(
+    `?search=${markerQuery}&availability=true&sort=price-high-to-low`
+  );
+  assert.equal(filtered.status, 200);
+  assert.equal("pagination" in filtered.payload, false);
+  assert.deepEqual(
+    filtered.payload.data.map((product) => String(product._id)),
+    ["P1", "P6", "P4", "P2"].map((key) =>
+      String(shopListing.products[key]._id)
+    )
+  );
+
+  const pageOne = await getPublicProducts(`${baseQuery}&page=1&limit=1`);
+  assert.equal(pageOne.status, 200);
+  assert.deepEqual(
+    pageOne.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P6._id)]
+  );
+  assert.deepEqual(pageOne.payload.pagination, {
+    page: 1,
+    limit: 1,
+    total: 2,
+    totalPages: 2,
+    hasNextPage: true,
+    hasPreviousPage: false,
+  });
+
+  const pageTwo = await getPublicProducts(`${baseQuery}&page=2&limit=1`);
+  assert.equal(pageTwo.status, 200);
+  assert.deepEqual(
+    pageTwo.payload.data.map((product) => String(product._id)),
+    [String(shopListing.products.P1._id)]
+  );
+  assert.deepEqual(pageTwo.payload.pagination, {
+    page: 2,
+    limit: 1,
+    total: 2,
+    totalPages: 2,
+    hasNextPage: false,
+    hasPreviousPage: true,
+  });
+});
+
 test("GET /api/v1/products rejects invalid query parameters with 400", async () => {
   const invalidQueries = [
     "?page=0",
@@ -1015,6 +1116,11 @@ test("GET /api/v1/products rejects invalid query parameters with 400", async () 
     "?availability=yes",
     "?availability=1",
     "?availability=TRUE",
+    "?sort=popular",
+    "?sort=price",
+    "?sort=price-asc",
+    "?sort=NEWEST",
+    "?sort=oldest&sort=newest",
   ];
 
   for (const query of invalidQueries) {

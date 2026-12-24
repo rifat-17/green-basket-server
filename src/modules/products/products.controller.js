@@ -29,6 +29,7 @@ export async function listProductsHandler(req, res, next) {
         validatedQuery.availability === undefined
           ? undefined
           : String(validatedQuery.availability),
+      sort: validatedQuery.sort,
     };
 
     // getShopProducts reads query-string values, so keep pagination presence explicit.

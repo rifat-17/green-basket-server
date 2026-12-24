@@ -5,3 +5,10 @@ export const MAX_PRODUCT_UNIT_LENGTH = 50;
 export const DEFAULT_PRODUCTS_PAGE = 1;
 export const DEFAULT_PRODUCTS_LIMIT = 12;
 export const MAX_PRODUCTS_LIMIT = 50;
+export const DEFAULT_PRODUCTS_SORT = "newest";
+export const PRODUCT_SORT_VALUES = [
+  "newest",
+  "oldest",
+  "price-low-to-high",
+  "price-high-to-low",
+];

@@ -71,6 +71,62 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const DATE_SORT_SPECS = {
+  newest: { createdAt: -1, _id: -1 },
+  oldest: { createdAt: 1, _id: 1 },
+};
+
+const PRICE_SORT_DIRECTIONS = {
+  "price-low-to-high": 1,
+  "price-high-to-low": -1,
+};
+
+async function fetchSortedShopProducts(
+  productsCollection,
+  filter,
+  sort,
+  { skip, limit } = {}
+) {
+  const priceDirection = PRICE_SORT_DIRECTIONS[sort];
+
+  if (priceDirection !== undefined) {
+    const pipeline = [
+      { $match: filter },
+      {
+        $addFields: {
+          _effectivePrice: { $ifNull: ["$discountedPrice", "$price"] },
+        },
+      },
+      { $sort: { _effectivePrice: priceDirection, _id: 1 } },
+      { $project: { _effectivePrice: 0 } },
+    ];
+
+    if (skip !== undefined) {
+      pipeline.push({ $skip: skip });
+    }
+
+    if (limit !== undefined) {
+      pipeline.push({ $limit: limit });
+    }
+
+    return productsCollection.aggregate(pipeline).toArray();
+  }
+
+  let cursor = productsCollection
+    .find(filter)
+    .sort(DATE_SORT_SPECS[sort] ?? DATE_SORT_SPECS.newest);
+
+  if (skip !== undefined) {
+    cursor = cursor.skip(skip);
+  }
+
+  if (limit !== undefined) {
+    cursor = cursor.limit(limit);
+  }
+
+  return cursor.toArray();
+}
+
 export async function getShopProducts(query = {}) {
   const safeQuery =
     query && typeof query === "object" && !Array.isArray(query) ? query : {};
@@ -81,6 +137,7 @@ export async function getShopProducts(query = {}) {
     storeId,
     categoryId,
     availability,
+    sort,
     page,
     limit,
   } = validateProductListQuery(safeQuery);
@@ -131,20 +188,15 @@ export async function getShopProducts(query = {}) {
   const productsCollection = getProductsCollection();
 
   if (!paginationRequested) {
-    return productsCollection
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .toArray();
+    return fetchSortedShopProducts(productsCollection, filter, sort);
   }
 
   const skip = (page - 1) * limit;
   const [products, total] = await Promise.all([
-    productsCollection
-      .find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .toArray(),
+    fetchSortedShopProducts(productsCollection, filter, sort, {
+      skip,
+      limit,
+    }),
     productsCollection.countDocuments(filter),
   ]);
   const totalPages = Math.ceil(total / limit);
