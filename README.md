@@ -6,7 +6,7 @@ Backend REST API for **GreenBasket**, a multi-role online grocery marketplace an
 
 - **Runtime & Framework:** Node.js (ESM), Express 5
 - **Database:** MongoDB (`mongodb` driver v7, native collections & aggregation pipelines)
-- **Authentication:** Better Auth JWKS / JWT verification via `jose` with database role and active-status enforcement
+- **Authentication:** Better Auth JWKS / JWT verification via `jose` with database role and active-status enforcement (inactive accounts of every role are rejected with `403`)
 - **Integrations:** Stripe (`stripe`), Cloudinary (`cloudinary` + `multer`), Google Gemini (`@google/genai`)
 - **Testing:** Node.js built-in test runner (`node --test --test-concurrency=1`)
 
@@ -15,10 +15,10 @@ Backend REST API for **GreenBasket**, a multi-role online grocery marketplace an
 All API routes are mounted under `/api/v1`, with a health check at `GET /health`:
 
 - **`/api/v1/auth`:** Current authenticated user lookup (`/me`)
-- **`/api/v1/users`:** Customer, Store Manager, and Admin profiles, profile image upload, and Admin store-manager activation/deactivation
+- **`/api/v1/users`:** Customer, Store Manager, and Admin profiles, profile image upload, Admin store-manager activation/deactivation, and Admin all-users management (`GET /users/admin/users?page=&limit=`, `PATCH /users/admin/users/:id/role`, `PATCH /users/admin/users/:id/status` for role changes and block/unblock, with self-protection)
 - **`/api/v1/stores`:** Public store listing, Admin store creation, and Store Manager assignment
 - **`/api/v1/categories`:** Public category listing and Admin category creation
-- **`/api/v1/products`:** Public catalog search/filter/pagination and Store Manager product CRUD with Cloudinary image uploads
+- **`/api/v1/products`:** Public catalog search/filter/sort/pagination (`sort`: `newest`, `oldest`, `price-low-to-high`, `price-high-to-low`, using effective discounted price for price sorts) and Store Manager product CRUD with Cloudinary image uploads
 - **`/api/v1/carts`:** Customer cart management (get, add, update quantity, remove)
 - **`/api/v1/orders`:** Customer order placement (Stripe or Cash on Delivery with atomic stock reservation/restoration), order listing, cancellation, and Store Manager fulfillment status updates
 - **`/api/v1/payments`:** Stripe Checkout session creation/reuse, session verification, and Admin transaction listing/filtering
